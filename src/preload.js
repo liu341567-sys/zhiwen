@@ -1,10 +1,9 @@
 'use strict';
 
-const { contextBridge, ipcRenderer, webUtils } = require('electron');
+const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('browserAPI', {
   getState: () => ipcRenderer.invoke('browser:state'),
-  openDeveloperTools: options => ipcRenderer.invoke('developer:open', options),
   createProfile: input => ipcRenderer.invoke('browser:create', input),
   updateProfile: (id, input) => ipcRenderer.invoke('browser:update', id, input),
   moveProfile: (id, beforeId = null) => ipcRenderer.invoke('browser:move', id, beforeId),
@@ -37,23 +36,4 @@ contextBridge.exposeInMainWorld('browserAPI', {
     ipcRenderer.on('browser:state-changed', listener);
     return () => ipcRenderer.removeListener('browser:state-changed', listener);
   }
-});
-
-contextBridge.exposeInMainWorld('publishingAPI', {
-  command: (command,input) => ipcRenderer.invoke('publishing:command',command,input),
-  paths: files => Array.from(files).map(file => webUtils.getPathForFile(file)).filter(Boolean),
-  onChanged: callback => { const fn=()=>callback(); ipcRenderer.on('publishing:changed',fn); return ()=>ipcRenderer.removeListener('publishing:changed',fn); },
-  onTakeover: callback => { const fn=(_event,id)=>callback(id); ipcRenderer.on('publishing:takeover',fn); return ()=>ipcRenderer.removeListener('publishing:takeover',fn); }
-});
-
-contextBridge.exposeInMainWorld('messagesAPI', {
-  command: (name, input) => ipcRenderer.invoke('messages:command', name, input),
-  onChanged: callback => { const fn = () => callback(); ipcRenderer.on('messages:changed', fn); return () => ipcRenderer.removeListener('messages:changed', fn); },
-  onOpened: callback => { const fn = () => callback(); ipcRenderer.on('messages:opened', fn); return () => ipcRenderer.removeListener('messages:opened', fn); },
-  onSummary: callback => { const fn = () => callback(); ipcRenderer.on('messages:summary', fn); return () => ipcRenderer.removeListener('messages:summary', fn); }
-});
-
-contextBridge.exposeInMainWorld('analyticsAPI', {
-  command: (name, input) => ipcRenderer.invoke('analytics:command', name, input),
-  onChanged: callback => { const fn=()=>callback(); ipcRenderer.on('analytics:changed',fn); return ()=>ipcRenderer.removeListener('analytics:changed',fn); }
 });

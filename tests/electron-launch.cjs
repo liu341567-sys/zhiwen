@@ -49,13 +49,4 @@ session.fromPartition = (...args) => {
   return ownSession;
 };
 
-if(process.env.QIYE_PUBLISH_FIXTURE==='1')require('./publishing-fixture.cjs');
-if (process.env.QIYE_DEVELOPER_FIXTURE === '1') {
-  const { DeveloperService } = require('../src/developer/service');
-  const attach = DeveloperService.prototype.attach;
-  DeveloperService.prototype.attach = function (...args) { globalThis.__qiyeTestDeveloper = this; return attach.apply(this, args); };
-  globalThis.__qiyeTestPage = require('../src/publishing/adapters/page').Page;
-}
-if (process.env.QIYE_MESSAGES_FIXTURE === '1') require('./messages-fixture.cjs');
-if (process.env.QIYE_ANALYTICS_FIXTURE === '1') require('./analytics-fixture.cjs');
 require('../src/main.js');

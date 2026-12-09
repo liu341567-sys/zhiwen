@@ -5,8 +5,8 @@ const path = require('node:path');
 // Pages belong to an existing environment. They never create profiles, Session
 // partitions or OS windows, and never overwrite the root tab's storage checkpoint.
 class PopupPages {
-  constructor({ window, WebContentsView, sessionFor, configure, changed, canActivate }) {
-    Object.assign(this, { window, WebContentsView, sessionFor, configure, changed, canActivate });
+  constructor({ window, WebContentsView, sessionFor, configure, changed }) {
+    Object.assign(this, { window, WebContentsView, sessionFor, configure, changed });
     this.entries = new Map();
     this.selected = new Map();
   }
@@ -50,7 +50,7 @@ class PopupPages {
     });
     wc.on('render-process-gone', (_event, info) => { entry.error = `页面进程已停止（${info.reason}），请重新加载。`; notify(); });
     wc.once('destroyed', () => this.remove(id));
-    if (details.disposition !== 'background-tab' && this.canActivate(environmentId)) this.selected.set(environmentId, id);
+    if (details.disposition !== 'background-tab') this.selected.set(environmentId, id);
     // Adopt Chromium's already-created guest: its opener, named window, POST,
     // referrer and native sessionStorage semantics must remain untouched.
     // Deferred guests (e.g. ctrl/middle-click) require one explicit navigation.

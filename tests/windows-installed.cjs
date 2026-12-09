@@ -90,19 +90,9 @@ async function launch(executable, dataDirectory) {
     assert.ok(instance.shell, 'The installed account-management window must load');
     await instance.shell.waitForFunction(() => Boolean(window.browserAPI?.getState));
     await instance.shell.waitForFunction(() => !document.body.classList.contains('navigation-loading') &&
-      document.querySelector('button[data-module="environment"]'));
-    await instance.shell.waitForFunction(async () => {
-      try { const state = await window.messagesAPI.command('state'); return !!state.config && Array.isArray(state.rows) && state.summary.newMessages === null; }
-      catch { return false; }
-    }, null, { timeout: 20000 });
-    const messages = await instance.shell.evaluate(() => window.messagesAPI.command('state'));
-    assert.equal(messages.running, false, 'Installed message monitoring must stay paused without explicit auto-resume');
-    await instance.shell.waitForFunction(async () => {
-      try { const state = await window.analyticsAPI.command('state'); return !!state.config && Array.isArray(state.rows) && state.summary.followers.value === null; }
-      catch { return false; }
-    }, null, { timeout: 20000 });
-    const analytics = await instance.shell.evaluate(() => window.analyticsAPI.command('state'));
-    assert.equal(analytics.running, false, 'Installed analytics must stay paused without explicit auto-resume');
+      document.querySelector('#environment-navigation'));
+    assert.deepEqual(await instance.shell.evaluate(() => [typeof window.publishingAPI, typeof window.analyticsAPI,
+      typeof window.messagesAPI, typeof window.browserAPI.openDeveloperTools]), Array(4).fill('undefined'));
     return instance;
   } catch (error) {
     await cleanupFailedInstance(instance);
@@ -386,25 +376,12 @@ async function main() {
       const r = document.querySelector('.main-panel').getBoundingClientRect();
       return { x: r.x, width: r.width };
     });
-    await shell.locator('button[data-module="publish"]').click();
-    await shell.locator('#publishing-module').waitFor({ state: 'visible' });
-    assert.equal(await shell.locator('[data-publish-page]').count(), 7);
-    assert.equal(await shell.locator('[data-publish-page="create"],[data-publish-page="plan"]').count(), 0);
-    assert.equal(await shell.locator('.publish-menu-group').count(), 3);
-    const ffmpeg = path.join(path.dirname(executable), 'resources', 'app.asar.unpacked', 'node_modules', 'ffmpeg-static', 'ffmpeg.exe');
-    const ffprobe = path.join(path.dirname(executable), 'resources', 'media', 'ffprobe.exe');
-    assert.ok(fs.existsSync(ffmpeg) && fs.existsSync(ffprobe), 'Installed native media tools must be present');
-    const localVideo = path.join(outputDirectory, 'installed-video.mp4');
-    const generated = spawnSync(ffmpeg, ['-nostdin','-v','error','-f','lavfi','-i','color=c=blue:s=320x240:r=10','-t','1','-c:v','libx264','-pix_fmt','yuv420p','-y',localVideo], {windowsHide:true});
-    assert.equal(generated.status, 0, `Installed FFmpeg must run: ${generated.stderr}`);
-    const imported = await shell.evaluate(file => publishingAPI.command('import',[file]),localVideo);
-    assert.equal(imported.added.length, 1);
-    const publishing = await shell.evaluate(() => publishingAPI.command('state'));
-    assert.equal(publishing.videos[0].width,320); assert.equal(publishing.videos[0].duration,1);
-    assert.equal(publishing.videos[0].path,localVideo); assert.ok(publishing.videos[0].thumbnailData.startsWith('data:image/jpeg;base64,'));
+    assert.deepEqual(await shell.locator('.global-navigation button').evaluateAll(buttons => buttons.map(button => button.id)),
+      ['environment-navigation', 'sidebar-toggle']);
+    assert.equal(fs.existsSync(path.join(path.dirname(executable), 'resources', 'media')), false);
 
     assert.equal((await shell.evaluate(() => browserAPI.getState())).activeId, id);
-    await shell.locator('button[data-module="environment"]').click();
+    await shell.locator('#environment-navigation').click();
     await shell.locator('#sidebar-toggle').click();
     await shell.waitForFunction(() => document.querySelector('.app-shell').classList.contains('sidebar-collapsed'));
     const collapsedNavigationLayout = await shell.evaluate(() => {
@@ -414,12 +391,10 @@ async function main() {
     assert.equal(collapsedNavigationLayout.x, 64);
     assert.equal(collapsedNavigationLayout.width - initialNavigationLayout.width, 240);
     assert.deepEqual(await shell.locator('#sidebar-toggle').boundingBox(), fixedToggle);
-    await shell.locator('button[data-module="publish"]').click();
-    await shell.locator('#publishing-module').waitFor({ state: 'visible' });
     assert.equal(await shell.locator('#secondary-sidebar').isVisible(), false);
-    await shell.locator('button[data-module="environment"]').click();
+    await shell.locator('#environment-navigation').click();
     assert.equal(await shell.locator('#secondary-sidebar').isVisible(), false);
-    await shell.locator('button[data-module="environment"]').click({ button: 'right' });
+    await shell.locator('#environment-navigation').click({ button: 'right' });
     await shell.waitForFunction(() => document.querySelector('.app-shell').classList.contains('sidebar-overlay'));
     assert.deepEqual(await shell.evaluate(() => {
       const r = document.querySelector('.main-panel').getBoundingClientRect(); return { x: r.x, width: r.width };
@@ -447,7 +422,7 @@ async function main() {
     assert.ok(toastPage, 'The installed package must include the local notification surface');
     await toastPage.waitForFunction(() => document.getElementById('toast-message').textContent === '独立环境创建成功');
     assert.deepEqual(await toastPage.evaluate(() => ({ node: typeof require, manager: typeof browserAPI,
-      methods: Object.keys(toastAPI).sort() })), { node: 'undefined', manager: 'undefined', methods: ['activate', 'onMessage', 'resized'] });
+      methods: Object.keys(toastAPI).sort() })), { node: 'undefined', manager: 'undefined', methods: ['onMessage', 'resized'] });
     assert.equal(await shell.evaluate(() => {
       const list = document.getElementById('profile-list'), old = window.__installedToastLayout;
       return list.clientHeight === old.height && list.getBoundingClientRect().top === old.top &&
@@ -512,10 +487,8 @@ async function main() {
     const restored = await instance.shell.evaluate(() => window.browserAPI.getState());
     assert.equal(restored.uiPreferences.sidebarCollapsed, true);
     assert.equal(await instance.shell.locator('#secondary-sidebar').isVisible(), false);
-    await instance.shell.locator('button[data-module="publish"]').click();
-    await instance.shell.locator('#publishing-module').waitFor({ state: 'visible' });
     assert.equal(await instance.shell.locator('#secondary-sidebar').isVisible(), false);
-    await instance.shell.locator('button[data-module="environment"]').click();
+    await instance.shell.locator('#environment-navigation').click();
     assert.equal(await instance.shell.locator('#secondary-sidebar').isVisible(), false);
     await instance.shell.locator('#sidebar-toggle').click();
     await instance.shell.locator('#secondary-sidebar').waitFor({ state: 'visible' });
@@ -543,11 +516,11 @@ async function main() {
       localPlatformImageCount: platformImages.length, platformAssociationAndIconRestored: true,
       profileOrderRestored: true, launchConfigurationLocked: true,
       fixedCreationHeaderAndFooter: true, creationLayout,
-      threeLevelNavigationAndTemporaryCover: true, groupedPublishingNavigation: true, installedFFmpegAndFFprobe: true, installedPublishingDatabaseAndVideoMetadata: true,
-      fixedSingleCollapseControl: true, collapsedModuleSwitchAndRestart: true, originalVerticalLogo: true,
+      environmentNavigationAndTemporaryCover: true, environmentOnlyPackage: true,
+      fixedSingleCollapseControl: true, collapsedSidebarRestoredAfterRestart: true, originalVerticalLogo: true,
       stableSidebarRowsAndImages: true, floatingToastWithoutSidebarLayoutChanges: true,
     }, null, 2));
-    console.log('Installed Windows native launch, original brand ratio, fixed creation header/footer, stable sidebar icons and floating toast, three-level navigation and temporary cover, account persistence, popup session inheritance and normal WM_CLOSE shutdown passed.');
+    console.log('Installed Windows native launch, original brand ratio, fixed creation header/footer, stable sidebar icons and floating toast, environment navigation and temporary cover, account persistence, popup session inheritance and normal WM_CLOSE shutdown passed.');
   } finally {
     await cleanupFailedInstance(instance);
     server.closeAllConnections();

@@ -27,7 +27,7 @@ async function run(scale, origin) {
     app = await _electron.launch({ chromiumSandbox: true, args: [...(process.platform === 'linux' ? ['--disable-setuid-sandbox'] : []),
       `--force-device-scale-factor=${scale}`, path.join(root, 'tests/electron-launch.cjs')], cwd: root, env: { ...process.env, QIYE_DATA_DIR: directory } });
     let shell; await until(() => { shell = app.windows().find(page => page.url().endsWith('/renderer/index.html')); return shell; }, 'manager');
-    await shell.waitForFunction(() => document.querySelector('[data-module="environment"]') && !document.body.classList.contains('navigation-loading'));
+    await shell.waitForFunction(() => document.querySelector('#environment-navigation') && !document.body.classList.contains('navigation-loading'));
     await until(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible()), 'native window ready');
     await until(() => { const file = path.join(directory, 'ui-preferences.json'); return fs.existsSync(file) && !!JSON.parse(fs.readFileSync(file, 'utf8')).windowSize; }, 'initial layout saved even without a resize');
     return shell;
@@ -40,8 +40,8 @@ async function run(scale, origin) {
       main.setContentSize(Math.min(1000, area.width - frame.width + size[0]), Math.min(700, area.height - frame.height + size[1])); return area;
     });
     const state = () => shell.evaluate(() => browserAPI.getState());
-    const select = id => shell.locator(`button[data-module="${id}"]`).click();
-    const preview = id => shell.locator(`button[data-module="${id}"]`).click({ button: 'right' });
+    const environment = () => shell.locator('#environment-navigation');
+    const preview = () => environment().click({ button: 'right' });
     const toggleBounds = () => shell.locator('#sidebar-toggle').boundingBox();
     const layout = () => shell.evaluate(() => {
       const r = n => { const b = n.getBoundingClientRect(); return { x: b.x, y: b.y, width: b.width, height: b.height }; };
@@ -83,34 +83,12 @@ async function run(scale, origin) {
       assert.equal(branding.oldLogoCount, 0); assert.equal(branding.oldControls, 0); assert.equal(branding.toggleCount, 1);
       assert.equal(branding.title, '账号环境管理'); assert.equal(branding.titleFits, true); assert.ok(branding.titleGap < 30);
     });
-    const scroll = await shell.locator('#profile-list').evaluate(n => n.scrollTop);
-    await select('publish');
-    await shell.locator('#publishing-module').waitFor({ state: 'visible' });
-    assert.equal(await shell.locator('[data-publish-page]').count(), 7);
-    assert.equal(await shell.locator('[data-publish-page="create"],[data-publish-page="plan"]').count(), 0);
-    assert.equal(await shell.locator('.publish-menu-group').count(), 3);
-    assert.equal((await state()).activeId, ids[30]);
-    const otherNative = await identity();
-    assert.equal(otherNative[0].wc, baseNative[0].wc); assert.deepEqual(otherNative[0].bounds, baseNative[0].bounds);
-    check(`navigation-${scale}: publishing uses grouped functional menus without closing or resizing the running account`, () => assert.equal(otherNative[0].visible, false));
-    await select('data'); await select('ai'); await select('settings');
-    await shell.locator('#settings-module').waitFor({ state: 'visible' });
-    assert.ok((await shell.locator('#settings-data-path').textContent()).includes(directory));
-    await select('environment');
-    await until(() => identity().then(v => v[0].visible), 'account visible again');
-    assert.equal(await sameRows(), true);
-    assert.ok(Math.abs(await shell.locator('#profile-list').evaluate(n => n.scrollTop) - scroll) <= 1);
-    assert.deepEqual(await account.evaluate(() => ({ token: window.navigationToken, stored: localStorage.getItem('navigation-data'), cookie: document.cookie })),
-      { token, stored: 'retained', cookie: 'navigation=retained' });
-    assert.deepEqual((await state()).profiles.map(p => p.id), ids);
-    check(`navigation-${scale}: returning preserves account token, cookies, storage, rows, icons, scroll and ordering`, () => assert.ok(true));
-    await shell.locator('#profile-search').fill('导航账号3');
-    const filtered = await shell.locator('.profile-row').count();
-    await select('publish'); await select('environment');
-    assert.equal(await shell.locator('#profile-search').inputValue(), '导航账号3'); assert.equal(await shell.locator('.profile-row').count(), filtered);
-    check(`navigation-${scale}: module switches preserve the environment search`, () => assert.ok(true));
-    await shell.locator('#profile-search').fill('');
-    await shell.locator('#profile-list').evaluate(n => n.scrollTop = 1800);
+    assert.deepEqual(await shell.locator('.global-navigation button').evaluateAll(buttons => buttons.map(button => button.id)),
+      ['environment-navigation', 'sidebar-toggle']);
+    await shell.locator('#data-path-button').click();
+    assert.ok((await shell.locator('#data-path-detail').textContent()).includes(directory));
+    await shell.locator('#data-path-button').click();
+    check(`navigation-${scale}: the environment workspace is the only navigation entry and exposes its local data path`, () => assert.ok(true));
     await shell.locator('#sidebar-toggle').click();
     await until(() => shell.locator('.app-shell').getAttribute('class').then(c => c.includes('sidebar-collapsed')), 'collapsed');
     await until(() => identity().then(v => v[0].bounds.x === 64), 'expanded native account viewport');
@@ -123,18 +101,16 @@ async function run(scale, origin) {
       });
       window.__sidebarObserver.observe(document.querySelector('.app-shell'), { attributes: true, attributeFilter: ['class'], attributeOldValue: true });
     });
-    for (const id of ['publish', 'data', 'ai', 'settings', 'environment', 'environment']) {
-      await select(id);
-      assert.equal(await shell.locator('#secondary-sidebar').isVisible(), false);
-      assert.deepEqual((await layout()).main, collapsed.main);
-      assert.equal((await state()).uiPreferences.sidebarCollapsed, true);
-      assert.deepEqual(await toggleBounds(), fixedToggle);
-    }
+    await environment().click();
+    assert.equal(await shell.locator('#secondary-sidebar').isVisible(), false);
+    assert.deepEqual((await layout()).main, collapsed.main);
+    assert.equal((await state()).uiPreferences.sidebarCollapsed, true);
+    assert.deepEqual(await toggleBounds(), fixedToggle);
     const transitions = await shell.evaluate(() => { window.__sidebarObserver.disconnect(); return window.__sidebarTransitions; });
-    check(`navigation-${scale}: every normal module click keeps the sidebar hidden without a transient cover or changing layout preference`, () => {
+    check(`navigation-${scale}: a normal environment click keeps the sidebar hidden without a transient cover or changing layout preference`, () => {
       assert.ok(transitions.every(value => value.includes('sidebar-collapsed') && !value.includes('sidebar-overlay')));
     });
-    await preview('environment');
+    await preview();
     await until(() => shell.locator('.app-shell').getAttribute('class').then(c => c.includes('sidebar-overlay')), 'explicit temporary cover');
     // Wall-clock delay is not proof that Chromium's compositor completed the
     // reveal on a busy Windows runner. Retain exact geometry assertions after
@@ -151,29 +127,21 @@ async function run(scale, origin) {
     const closeHit = await shell.locator('#sidebar-overlay-close').evaluate(n => { const r = n.getBoundingClientRect(); return n.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); });
     assert.equal(closeHit, true, 'The temporary sidebar close control must be visible and clickable above the backdrop');
     await shell.screenshot({ path: path.join(output, `navigation-${scale}-overlay.png`) });
-    const coverListHeight = (await layout()).list.height;
-    const railCount = await shell.locator('#primary-navigation > button').count();
-    await shell.evaluate(() => { for (let i = 0; i < 20; i++) { const b = document.createElement('button'); b.className = 'rail-button'; b.textContent = '测试'; document.getElementById('primary-navigation').append(b); } });
-    assert.equal((await layout()).list.height, coverListHeight);
-    const beforeRailScroll = await shell.locator('#profile-list').evaluate(n => n.scrollTop);
-    await shell.locator('#primary-navigation').evaluate(n => n.scrollTop = n.scrollHeight);
-    assert.equal(await shell.locator('#profile-list').evaluate(n => n.scrollTop), beforeRailScroll);
-    assert.deepEqual(await toggleBounds(), fixedToggle);
-    await shell.evaluate(count => { const rail = document.getElementById('primary-navigation'); while (rail.children.length > count) rail.lastElementChild.remove(); rail.scrollTop = 0; }, railCount);
-    check(`navigation-${scale}: adding and scrolling global entries cannot compress or scroll the account list`, () => assert.ok(true));
     const mainBox = collapsed.main;
     await shell.mouse.click(mainBox.x + mainBox.width - 20, mainBox.y + 180);
     await until(() => shell.locator('.app-shell').getAttribute('class').then(c => !c.includes('sidebar-overlay')), 'outside close');
     await until(() => identity().then(v => v[0].visible), 'live native page restored');
-    assert.deepEqual((await layout()).main, collapsed.main); assert.equal(await account.evaluate(() => window.navigationToken), token);
-    await preview('environment');
+    assert.deepEqual((await layout()).main, collapsed.main);
+    assert.deepEqual(await account.evaluate(() => ({ token: window.navigationToken, stored: localStorage.getItem('navigation-data'), cookie: document.cookie })),
+      { token, stored: 'retained', cookie: 'navigation=retained' });
+    await preview();
     await shell.locator('#sidebar-overlay-close').click();
-    await preview('environment');
+    await preview();
     await shell.locator('#sidebar-toggle').click();
     assert.equal(await shell.locator('#secondary-sidebar').isVisible(), false);
     assert.equal((await state()).uiPreferences.sidebarCollapsed, true);
-    await shell.locator('button[data-module="environment"]').focus();
-    await shell.locator('button[data-module="environment"]').press('Shift+F10');
+    await environment().focus();
+    await environment().press('Shift+F10');
     await shell.locator(`[data-focus-key="open:${ids[31]}"]`).click();
     await until(async () => (await state()).activeId === ids[31] && !(await shell.locator('.app-shell').getAttribute('class')).includes('sidebar-overlay'), 'selection closes temporary menu');
     assert.deepEqual((await layout()).main, collapsed.main);
@@ -184,18 +152,18 @@ async function run(scale, origin) {
     assert.equal(await sameRows(), true);
     check(`navigation-${scale}: explicit expansion restores the sidebar without remounting its rows`, () => assert.ok(true));
     const toggleLabel = await shell.locator('#sidebar-toggle').getAttribute('aria-label');
-    check(`navigation-${scale}: one fixed bottom control retains position across expanded, collapsed, cover and rail scrolling states`, () => {
+    check(`navigation-${scale}: one fixed bottom control retains position across expanded, collapsed, and temporary cover states`, () => {
       assert.equal(toggleLabel, '收起侧栏');
     });
     assert.deepEqual(await toggleBounds(), fixedToggle);
     await shell.locator('#profile-search').fill('导航账号');
     await shell.locator('#profile-list').evaluate(n => n.scrollTop = 1600);
     await pause(180); const savedScroll = await shell.locator('#profile-list').evaluate(n => n.scrollTop);
-    await shell.locator('#sidebar-toggle').click(); await select('publish');
+    await shell.locator('#sidebar-toggle').click();
     assert.equal(await shell.locator('#secondary-sidebar').isVisible(), false);
     await pause(250);
     const saved = JSON.parse(fs.readFileSync(path.join(directory, 'ui-preferences.json'), 'utf8'));
-    assert.equal(saved.sidebarCollapsed, true); assert.equal(saved.activeModule, 'publish'); assert.equal(saved.environmentSearch, '导航账号');
+    assert.equal(saved.sidebarCollapsed, true); assert.equal(saved.environmentSearch, '导航账号');
     assert.ok(Math.abs(saved.environmentScroll - savedScroll) <= 1);
     const savedWindowState = await app.evaluate(({ BrowserWindow }) => {
       const main = BrowserWindow.getAllWindows()[0], { width, height } = main.getBounds(), normal = main.getNormalBounds();
@@ -205,29 +173,29 @@ async function run(scale, origin) {
     assert.equal(saved.windowMaximized, savedWindowState.maximized);
     const savedWindow = savedWindowState.visible;
     await app.close(); app = null;
+    fs.writeFileSync(path.join(directory, 'ui-preferences.json'), JSON.stringify({ ...saved, activeModule: 'data', menuScroll: { data: 30 } }));
     shell = await launch();
     assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMaximized()), savedWindowState.maximized);
     const restoredWindow = await app.evaluate(({ BrowserWindow }) => { const { width, height } = BrowserWindow.getAllWindows()[0].getBounds(); return { width, height }; });
     assert.ok(Math.abs(restoredWindow.width - savedWindow.width) <= 2 && Math.abs(restoredWindow.height - savedWindow.height) <= 2, 'Window size is restored within native device-pixel rounding');
-    assert.equal(await shell.locator('#secondary-title').textContent(), '内容发布中心');
+    assert.equal(await shell.locator('#secondary-title').textContent(), '账号环境管理');
     assert.ok((await shell.locator('.app-shell').getAttribute('class')).includes('sidebar-collapsed'));
     assert.ok(!(await shell.locator('.app-shell').getAttribute('class')).includes('sidebar-overlay'));
-    await select('environment');
     assert.equal(await shell.locator('#secondary-sidebar').isVisible(), false);
-    await preview('environment');
+    await preview();
     assert.equal(await shell.locator('#profile-search').inputValue(), '导航账号');
     await until(() => shell.locator('#profile-list').evaluate(n => n.scrollTop > 1000), 'restored list position');
     assert.deepEqual((await state()).profiles.map(p => p.id), ids);
-    check(`navigation-${scale}: restart restores module, collapsed preference, search, scroll and account order but never a stale overlay`, () => assert.ok(true));
+    assert.equal(Object.hasOwn((await state()).uiPreferences, 'activeModule'), false);
+    check(`navigation-${scale}: upgrading from a removed entry restores collapsed preference, search, scroll and account order but never a stale overlay`, () => assert.ok(true));
     await shell.locator('#profile-list').evaluate(n => n.scrollTop = 1450);
     const lastScroll = await shell.locator('#profile-list').evaluate(n => n.scrollTop);
     await app.close(); app = null;
     const finalPreferences = JSON.parse(fs.readFileSync(path.join(directory, 'ui-preferences.json'), 'utf8'));
     assert.ok(Math.abs(finalPreferences.environmentScroll - lastScroll) <= 1);
     shell = await launch();
-    await select('environment');
     assert.equal(await shell.locator('#secondary-sidebar').isVisible(), false);
-    await preview('environment');
+    await preview();
     await until(() => shell.locator('#profile-list').evaluate(n => n.scrollTop > 1000), 'last immediate scroll checkpoint');
     check(`navigation-${scale}: immediate exit after a final scroll checkpoints the current UI without preserving a temporary cover`, () => assert.ok(true));
     await shell.locator('#sidebar-overlay-close').click();
@@ -236,7 +204,6 @@ async function run(scale, origin) {
     await until(() => shell.locator('.app-shell').getAttribute('class').then(c => c.includes('sidebar-collapsed')), 'narrow adaptation');
     assert.equal(await shell.evaluate(() => innerWidth), 600);
     assert.equal(JSON.parse(fs.readFileSync(path.join(directory, 'ui-preferences.json'), 'utf8')).sidebarCollapsed, false);
-    await select('environment');
     assert.equal(await shell.locator('#secondary-sidebar').isVisible(), false);
     await shell.locator('#sidebar-toggle').click();
     await until(() => shell.locator('#secondary-sidebar').isVisible(), 'explicit narrow cover');

@@ -12,15 +12,6 @@
     { name: 'pink', label: '粉色', value: '#ca7181' },
   ];
   const iconPaths = {
-    chat: ['M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8z'],
-    panel: ['M3 3h18v18H3zM9 3v18'],
-    upload: ['M12 16V3m-5 5 5-5 5 5M4 15v6h16v-6'],
-    video: ['M3 5h12v14H3zM15 9l6-4v14l-6-4'],
-    image: ['M3 3h18v18H3zM3 16l6-6 5 5 3-3 4 4M15 7h.01'],
-    article: ['M5 3h14v18H5zM8 7h8M8 11h8M8 15h5'],
-    clock: ['M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM12 6v6l4 2'],
-    chart: ['M4 3v18h17M8 16v-5M13 16V7M18 16V4'],
-    sparkles: ['m12 3 3 6 6 3-6 3-3 6-3-6-6-3 6-3 3-6ZM20 2v4M18 4h4'],
     plus: ['M12 5v14M5 12h14'],
     grid: ['M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z'],
     search: ['M21 21l-5-5', 'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0Z'],
@@ -555,25 +546,17 @@
 
   function renderNavigation() {
     const tab = activeTab();
-    const environment = navigation.module() === 'environment';
-    const browsing = environment && Boolean(tab);
-    const leased = state.publishingLeases?.includes(state.activeId);
-    $('publishing-lease').hidden = !leased;
-    $('module-view').hidden = environment;
-    document.querySelector('.tab-bar').hidden = !environment;
-    document.querySelector('.navigation-toolbar').hidden = !environment;
-    $('overview-view').hidden = !environment || browsing;
-    $('browser-view').hidden = !browsing;
-    $('back-button').disabled = leased || !tab || !tab.canGoBack;
-    $('forward-button').disabled = leased || !tab || !tab.canGoForward;
-    $('reload-button').disabled = leased || !tab;
+    $('overview-view').hidden = Boolean(tab);
+    $('browser-view').hidden = !tab;
+    $('back-button').disabled = !tab?.canGoBack;
+    $('forward-button').disabled = !tab?.canGoForward;
+    $('reload-button').disabled = !tab;
     $('active-settings').disabled = !tab;
     $('login-diagnostics-button').disabled = !tab;
-    $('settings-edit-environment').disabled = !tab;
-    $('address-input').disabled = leased || !tab;
+    $('address-input').disabled = !tab;
     $('address-environment').hidden = !tab;
     const temporaryPage = $('temporary-page-button');
-    temporaryPage.hidden = leased || !tab?.popupAvailable;
+    temporaryPage.hidden = !tab?.popupAvailable;
     temporaryPage.textContent = tab?.popupActive ? '关闭临时页面' : '打开临时页面';
     if (previousPageId !== tab?.pageId || document.activeElement !== $('address-input')) {
       $('address-input').value = tab ? (tab.url || findProfile(tab.id)?.lastUrl || findProfile(tab.id)?.startUrl || '') : '';
@@ -595,7 +578,6 @@
     $('persistence-warning').hidden = !state.persistenceWarning;
     $('persistence-warning').textContent = state.persistenceWarning || '';
     $('data-path-detail').textContent = state.dataPath || '尚未取得保存位置';
-    navigation.sync();
     if (focusKey) {
       const match = [...document.querySelectorAll('[data-focus-key]')].find((node) => node.dataset.focusKey === focusKey);
       match?.focus({ preventScroll: true });
@@ -608,9 +590,6 @@
     if (boundsFrame) return;
     boundsFrame = requestAnimationFrame(() => {
       boundsFrame = 0;
-      // Hidden module panes have zero geometry. Preserve the running account's
-      // viewport instead of resizing it to zero on a navigation switch.
-      if (navigation.module() !== 'environment') return;
       const rect = $('browser-viewport').getBoundingClientRect();
       const browsing = Boolean(activeTab());
       const bounds = { x: Math.round(rect.x), y: Math.round(rect.y), width: browsing ? Math.round(rect.width) : 0, height: browsing ? Math.round(rect.height) : 0 };
@@ -927,7 +906,6 @@
   for (const id of ['sidebar-overview', 'error-overview']) $(id).addEventListener('click', () => action('showOverview'));
   $('profile-search').addEventListener('input', () => { finishProfileDrag(); renderProfiles(); });
   $('active-settings').addEventListener('click', () => { const profile = findProfile(state.activeId); if (profile) openProfileDialog(profile); });
-  $('settings-edit-environment').addEventListener('click', () => { const profile = findProfile(state.activeId); if (profile) openProfileDialog(profile); });
   $('login-diagnostics-button').addEventListener('click', openDiagnosticsDialog);
   $('diagnostics-start').addEventListener('click', () => runDiagnosticsAction('startLoginDiagnostics'));
   $('diagnostics-stop').addEventListener('click', () => runDiagnosticsAction('stopLoginDiagnostics'));
@@ -993,12 +971,6 @@
     api?.positionToast(toastBounds()).catch(() => {});
   });
   new ResizeObserver(scheduleBounds).observe($('browser-viewport'));
-  $('developer-open').addEventListener('click',()=>api.openDeveloperTools().catch(error=>notify(error.message,'error')));
-  $('lease-takeover').addEventListener('click',()=>window.dispatchEvent(new CustomEvent('publishing:takeover-request',{detail:state.activeId})));
-  window.publishingNavigateEnvironment = ()=>navigation.select('environment',true);
-  window.publishingNotify = notify;
-  window.messagesAPI?.onOpened(() => navigation.environmentAction().catch(error => notify(error.message, 'error')));
-  window.messagesAPI?.onSummary(() => {window.dispatchEvent(new Event('data:messages'));navigation.select('data', true).catch(error => notify(error.message, 'error'));});
   api?.onState(applyState);
   render();
   action('getState');

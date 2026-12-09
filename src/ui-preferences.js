@@ -2,10 +2,8 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const modules = require('./navigation-modules.json');
-const moduleIds = new Set(modules.map(module => module.id));
-const defaults = () => ({ version: 1, activeModule: 'environment', sidebarCollapsed: false,
-  environmentSearch: '', environmentScroll: 0, panelScroll: {}, menuScroll: {}, railScroll: 0, windowSize: null, windowMaximized: false });
+const defaults = () => ({ version: 1, sidebarCollapsed: false, environmentSearch: '',
+  environmentScroll: 0, overviewScroll: 0, windowSize: null, windowMaximized: false });
 
 // UI preferences deliberately live outside profiles.json and browser Sessions.
 class UIPreferences {
@@ -15,21 +13,22 @@ class UIPreferences {
     this.state = defaults();
     try {
       const saved = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-      if (saved.version === 1) this.state = this.validate(saved, true);
+      if (saved.version !== 1) return;
+      // Older versions stored the overview position alongside other pages.
+      const { environment } = saved.panelScroll ?? {};
+      if (!Object.hasOwn(saved, 'overviewScroll') && Number.isFinite(environment)) saved.overviewScroll = environment;
+      delete saved.version;
+      const layout = Object.fromEntries(Object.entries(saved).filter(([key]) => Object.hasOwn(this.state, key)));
+      this.state = this.validate(layout);
     } catch { /* Missing or invalid optional UI preferences use a safe layout. */ }
   }
 
   get() { return structuredClone(this.state); }
 
-  validate(input, loading = false) {
+  validate(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('无效的界面配置');
+    if (Object.keys(input).some(key => !Object.hasOwn(this.state, key) || key === 'version')) throw new Error('不支持的界面配置');
     const next = { ...this.state };
-    const allowed = new Set(Object.keys(defaults()));
-    if (!loading && Object.keys(input).some(key => !allowed.has(key) || key === 'version')) throw new Error('不支持的界面配置');
-    if (Object.hasOwn(input, 'activeModule')) {
-      if (!moduleIds.has(input.activeModule)) throw new Error('无效的导航模块');
-      next.activeModule = input.activeModule;
-    }
     for (const key of ['sidebarCollapsed', 'windowMaximized']) {
       if (!Object.hasOwn(input, key)) continue;
       if (typeof input[key] !== 'boolean') throw new Error('无效的界面状态');
@@ -39,17 +38,11 @@ class UIPreferences {
       if (typeof input.environmentSearch !== 'string' || input.environmentSearch.length > 560) throw new Error('无效的搜索条件');
       next.environmentSearch = input.environmentSearch;
     }
-    const scroll = value => Number.isFinite(value) && value >= 0 && value <= 1e8;
-    for (const key of ['environmentScroll', 'railScroll']) {
+    for (const key of ['environmentScroll', 'overviewScroll']) {
       if (!Object.hasOwn(input, key)) continue;
-      if (!scroll(input[key])) throw new Error('无效的列表位置');
-      next[key] = input[key];
-    }
-    for (const key of ['panelScroll', 'menuScroll']) {
-      if (!Object.hasOwn(input, key)) continue;
-      if (!input[key] || typeof input[key] !== 'object' || Array.isArray(input[key]) ||
-        Object.entries(input[key]).some(([id, value]) => !moduleIds.has(id) || !scroll(value))) throw new Error('无效的页面位置');
-      next[key] = { ...input[key] };
+      const value = input[key];
+      if (!Number.isFinite(value) || value < 0 || value > 1e8) throw new Error('无效的滚动位置');
+      next[key] = value;
     }
     if (Object.hasOwn(input, 'windowSize')) {
       const size = input.windowSize;

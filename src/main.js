@@ -4,18 +4,11 @@ const { app, BrowserWindow, WebContentsView, session, ipcMain, dialog, safeStora
 const path = require('node:path');
 const fs = require('node:fs');
 const { UIPreferences } = require('./ui-preferences');
-const navigationModules = require('./navigation-modules.json');
 const { ProfileStore, normalizeUrl, partitionFor } = require('./profile-store');
 const { CookieVault } = require('./cookie-vault');
 const { userAgentForMode } = require('./browser-identity');
 const { LoginDiagnostics, PAGE_OBSERVATION_SCRIPT } = require('./login-diagnostics');
 const platformPresets = require('./platform-presets.json');
-const { PublishingService } = require('./publishing/service');
-const { installDesktop } = require('./publishing/desktop');
-const { DeveloperService } = require('./developer/service');
-const { installDeveloperDesktop } = require('./developer/desktop');
-const { installMessages } = require('./messages/desktop');
-const { installAnalytics } = require('./analytics/desktop');
 const { PopupPages, needsPopup } = require('./internal-tabs');
 
 app.setName('栖页');
@@ -36,12 +29,6 @@ const restores = new Map();
 const blockedVaults = new Set();
 const documentStates = new Map();
 const pendingDocumentRestores = new Map();
-let publisher;
-let messages;
-let analytics;
-let toastAction;
-let developer;
-let publishingError;
 let store;
 let vault;
 let mainWindow;
@@ -110,10 +97,7 @@ async function sampleDiagnosticsPage() {
 function snapshot() {
   const state = store.getState();
   return {
-    publishingError,
-    publishingLeases: publisher ? [...publisher.scheduler.accounts] : [],
     profiles: state.profiles,
-    navigationModules,
     uiPreferences: uiPreferences.get(),
     platformPresets,
     activeId: state.activeId,
@@ -154,9 +138,7 @@ function updateViews() {
     height: Math.max(0, Math.min(bounds.height, height - bounds.y))
   };
   const activeId = store.getState().activeId;
-  const environmentMode = uiPreferences.get().activeModule === 'environment';
-  // Visibility and document geometry are separate. A hidden account still needs
-  // a real native viewport for upload controls and trusted input events.
+  // Keep background accounts at a usable viewport size while the overview is open.
   const renderBounds = safeBounds.width > 0 && safeBounds.height > 0 ? safeBounds : {
     x: Math.min(backingBounds.x, width), y: Math.min(backingBounds.y, height),
     width: Math.max(0, Math.min(backingBounds.width, width - backingBounds.x)),
@@ -166,7 +148,7 @@ function updateViews() {
   const selectedPage = popupPages?.active(activeId, views.get(activeId)) || views.get(activeId);
   for (const [id, entry] of pages) {
     entry.view.setBounds(renderBounds);
-    entry.view.setVisible(entry === selectedPage && id === activeId && environmentMode && !navigationOverlay && !overlayVisible && !entry.error && !publisher?.scheduler.leased(id) && safeBounds.width > 0 && safeBounds.height > 0);
+    entry.view.setVisible(entry === selectedPage && id === activeId && !navigationOverlay && !overlayVisible && !entry.error && safeBounds.width > 0 && safeBounds.height > 0);
   }
   updateToastView();
 }
@@ -239,12 +221,12 @@ function configurePage(wc, id) {
   });
   wc.setWindowOpenHandler(details => {
     if (quitting || !popupPages || (!allowedNavigation(details.url) && details.url !== 'about:blank') || blockedVaults.has(id)) return { action: 'deny' };
-    if (!publisher?.scheduler.leased(id) && !needsPopup(details, wc)) {
+    if (!needsPopup(details, wc)) {
       const { url, referrer } = details;
       // A regular link reuses the originating page, even if the user switches
       // environments before the next turn of the event loop.
       setImmediate(() => {
-        if (quitting || wc.isDestroyed() || publisher?.scheduler.leased(id)) return;
+        if (quitting || wc.isDestroyed()) return;
         wc.loadURL(url, { httpReferrer: referrer }).catch(() => {});
       });
       return { action: 'deny' };
@@ -278,15 +260,12 @@ function getSession(id) {
   // Chromium default certificates, sandbox and web security remain enabled.
   const allowedPermissions = new Set(['fullscreen', 'clipboard-sanitized-write']);
   const grantedPermissions = new Set();
-  ownSession.registerPreloadScript({ type: 'frame', filePath: path.join(__dirname, 'developer/page-preload.js') });
   ownSession.setPermissionCheckHandler((_wc, permission, requestingOrigin) => {
-    if (_wc?.messageProfileId) return false;
     let origin;
     try { origin = new URL(requestingOrigin).origin; } catch { return false; }
     return allowedPermissions.has(permission) || grantedPermissions.has(`${origin}:${permission}`);
   });
   ownSession.setPermissionRequestHandler(async (wc, permission, callback, details) => {
-    if (wc?.messageProfileId) return callback(false);
     if (allowedPermissions.has(permission)) return callback(true);
     if (!['media', 'notifications', 'clipboard-read'].includes(permission) || !wc || wc.isDestroyed()) return callback(false);
     let origin;
@@ -310,7 +289,6 @@ function getSession(id) {
     } catch { callback(false); }
   });
   ownSession.on('will-download', async (_event, item, wc) => {
-    if (wc?.messageProfileId) { _event.preventDefault(); return item.cancel(); }
     item.pause();
     try {
       const result = await dialog.showSaveDialog(BrowserWindow.fromWebContents(wc) || mainWindow, {
@@ -386,13 +364,10 @@ async function createView(id) {
   wc.on('did-stop-loading', notify);
   wc.on('page-title-updated', notify);
   wc.on('did-navigate', (_event, url) => {
-    try { developer?.navigation(id, url); } catch (error) { publishingToast(`网页录制未能保存：${error.message}`, 'error'); }
     if (allowedNavigation(url)) store.touchUrl(id, url);
     notify();
   });
-  wc.on('dom-ready', () => developer?.documentReady(id));
   wc.on('did-navigate-in-page', (_event, url, isMainFrame) => {
-    if (isMainFrame) { try { developer?.navigation(id, url); } catch (error) { publishingToast(`网页录制未能保存：${error.message}`, 'error'); } }
     if (isMainFrame && allowedNavigation(url)) store.touchUrl(id, url);
     notify();
   });
@@ -414,7 +389,7 @@ async function createView(id) {
   // Restore each origin only once for this newly opened main tab. Subsequent
   // documents use Chromium's live storage, including any website removals.
   pendingDocumentRestores.set(id, { ...(documentStates.get(id) ?? {}) });
-  entry.loading = wc.loadURL(profile.lastUrl).catch(error => {
+  wc.loadURL(profile.lastUrl).catch(error => {
     if (!views.has(id) || wc.isDestroyed() || error.code === 'ERR_ABORTED') return;
     entry.error = `页面加载失败：${error.message}`;
     notify();
@@ -438,64 +413,10 @@ async function closeView(id) {
 
 function activePage() {
   const activeId = store.getState().activeId;
-  assertNotLeased(activeId);
   const entry = popupPages?.active(activeId, views.get(activeId)) || views.get(activeId);
   if (!entry || entry.view.webContents.isDestroyed()) throw new Error('请先打开一个环境');
   if (blockedVaults.has(activeId)) throw new Error('此环境的会话数据暂时无法解密，请使用原系统用户重新启动应用');
   return entry;
-}
-
-function assertNotLeased(id) {
-  if (publisher?.scheduler.leased(id)) throw new Error('此环境正在执行发布任务，请先在任务中心暂停或人工接管。');
-}
-
-function publishingChanged() {
-  if (quitting || !mainWindow || mainWindow.isDestroyed()) return;
-  updateViews(); emitState(); mainWindow.webContents.send('publishing:changed');
-}
-function publishingToast(message, type, action = null) {
-  toastAction = action;
-  clearTimeout(toastFadeTimer); clearTimeout(toastHideTimer);
-  toastMessage = { actionLabel: action ? '查看私信汇总' : '', message: String(message).slice(0,1000), type: ['success','error'].includes(type)?type:'info', sequence: ++toastSequence, leaving: false };
-  sendToast(); const sequence = toastSequence;
-  toastFadeTimer = setTimeout(() => { if (toastMessage?.sequence === sequence) { toastMessage.leaving = true; sendToast(); } },2500);
-  toastHideTimer = setTimeout(() => { if (toastMessage?.sequence === sequence) { toastMessage = null; updateToastView(); } },2700);
-}
-
-// Serialize only account mutations. Network loading stays outside the global
-// queue so a slow account never prevents switching or using another account.
-async function publishingView(id, signal) {
-  const pending = mutationQueue.then(async () => {
-    if (signal?.aborted) throw new Error('任务已暂停');
-    if (blockedVaults.has(id)) throw new Error('原环境会话无法解密，请先修复账号环境');
-    const previous = store.getState().activeId;
-    store.open(id);
-    store.activate(previous);
-    return createView(id);
-  });
-  mutationQueue = pending.catch(() => {});
-  const entry = await pending;
-  if (entry.loading) {
-    let timer, abort;
-    try {
-      await Promise.race([
-        entry.loading,
-        new Promise((_resolve, reject) => {
-          abort = () => reject(new Error('任务已暂停'));
-          signal?.addEventListener('abort', abort, { once: true });
-          timer = setTimeout(() => reject(new Error('原环境页面加载超时，请人工检查后继续')), 60000);
-          if (signal?.aborted) abort();
-        })
-      ]);
-    } finally {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', abort);
-    }
-  }
-  if (entry.error) throw new Error(entry.error);
-  updateViews();
-  emitState();
-  return entry.view.webContents;
 }
 
 function registerIPC() {
@@ -505,10 +426,7 @@ function registerIPC() {
   };
   ipcMain.handle('browser:ui-preferences', (event, next) => {
     managerRequest(event);
-    const before = uiPreferences.get().activeModule;
-    const preferences = uiPreferences.update(next);
-    if (preferences.activeModule !== before) updateViews();
-    return preferences;
+    return uiPreferences.update(next);
   });
   ipcMain.handle('browser:navigation-overlay', async (event, visible) => {
     managerRequest(event);
@@ -516,7 +434,7 @@ function registerIPC() {
     let frame = null;
     const activeId = store.getState().activeId;
     const view = popupPages?.active(activeId, views.get(activeId))?.view;
-    if (visible && !navigationOverlay && uiPreferences.get().activeModule === 'environment' && view?.getVisible()) {
+    if (visible && !navigationOverlay && view?.getVisible()) {
       try {
         // A native webpage covers HTML overlays. Keep its instance and full
         // viewport, displaying an in-memory frame while the sidebar is over it.
@@ -540,7 +458,6 @@ function registerIPC() {
       if (typeof next.message !== 'string' || !next.message.trim() || next.message.length > 1000 || !['success', 'error', 'info'].includes(next.type)) throw new Error('无效的提示内容');
       clearTimeout(toastFadeTimer);
       clearTimeout(toastHideTimer);
-      toastAction = null;
       toastMessage = { message: next.message, type: next.type, sequence: ++toastSequence, leaving: false };
       sendToast();
       const sequence = toastSequence;
@@ -556,9 +473,6 @@ function registerIPC() {
       }, 2700);
     } else updateToastView();
     return true;
-  });
-  ipcMain.on('browser:toast-activate', (event, sequence) => {
-    if (toastView && event.sender === toastView.webContents && event.senderFrame === toastView.webContents.mainFrame && toastMessage?.sequence === sequence && toastAction) { const action = toastAction; toastAction = null; action(); }
   });
   ipcMain.on('browser:toast-size', (event, size) => {
     if (!toastView || event.sender !== toastView.webContents || event.senderFrame !== toastView.webContents.mainFrame ||
@@ -627,21 +541,15 @@ function registerIPC() {
   handle('open', async id => { store.open(id); await createView(id); });
   handle('toggle-popup', id => {
     if (id !== store.getState().activeId) throw new Error('请先切换到此环境');
-    assertNotLeased(id);
     popupPages.toggle(id);
   });
   handle('close', async id => {
-    assertNotLeased(id);
     store.get(id);
     await closeView(id);
     store.close(id);
   });
   handle('delete', async id => {
-    assertNotLeased(id);
-    if (publisher?.store.tasks().some(t => t.accountId === id && ['pending','paused','manual','unverified','submitted','review'].includes(t.status))) throw new Error('此环境仍有关联发布任务，请先取消未提交任务并核实已提交结果。');
     store.get(id);
-    await messages?.cancelAccount(id);
-    await analytics?.cancelAccount(id);
     await closeView(id);
     const ownSession = getSession(id);
     await ownSession.clearStorageData();
@@ -760,8 +668,7 @@ async function createWindow() {
   });
   mainWindow.setMenu(null);
   popupPages = new PopupPages({ window: mainWindow, WebContentsView, sessionFor: getSession, configure: configurePage,
-    changed: () => { updateViews(); emitState(); },
-    canActivate: id => !publisher?.scheduler.leased(id)
+    changed: () => { updateViews(); emitState(); }
   });
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('will-navigate', event => event.preventDefault());
@@ -802,74 +709,6 @@ if (!app.requestSingleInstanceLock()) {
       const startup = mutationQueue.then(() => createWindow());
       mutationQueue = startup.catch(() => {});
       await startup;
-      try {
-        publisher = new PublishingService({ directory: app.getPath('userData'), profiles: () => store.getState().profiles.map(p => ({...p, running: views.has(p.id)})),
-          getView: publishingView,
-          inspectView: id => views.get(id)?.view.webContents || null,
-          onDeveloperTrace: (id, event) => developer?.trace(id, event).catch(() => {}),
-          takeover: async id => {
-            const pending = mutationQueue.then(async () => { store.open(id); await createView(id); popupPages.showMain(id); uiPreferences.update({activeModule:'environment'}); updateViews(); emitState(); mainWindow.webContents.send('publishing:takeover',id); });
-            mutationQueue = pending.catch(() => {}); await pending;
-          }, notify: publishingToast, changed: publishingChanged });
-        installDesktop({window:mainWindow,service:publisher,assertManager:event => {
-          if (quitting || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error('此页面无权访问发布数据');
-        }});
-        await publisher.scheduler.start(); publishingChanged();
-      } catch (error) { publishingError = `内容发布中心不可用：${error.message}。账号环境功能可继续使用，原数据未被覆盖。`; emitState(); publishingToast(publishingError,'error'); }
-      try {
-        developer = new DeveloperService({ directory: app.getPath('userData'),
-          publisher: () => publisher,
-          prepareView: async id => {
-            const pending = mutationQueue.then(async () => { store.open(id); await createView(id); popupPages.showMain(id); updateViews(); emitState(); });
-            mutationQueue = pending.catch(() => {}); await pending;
-          },
-          profiles: () => store.getState().profiles,
-          inspectView: id => views.get(id)?.view.webContents || null,
-          isLeased: id => publisher?.scheduler.leased(id) || false,
-          technical: { applicationVersion: app.getVersion(), electron: process.versions.electron, chromium: process.versions.chrome, platform: process.platform, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone },
-          reveal: async id => {
-            if (!views.has(id)) throw new Error('请先在账号环境管理中打开原环境');
-            if (publisher?.scheduler.leased(id)) throw new Error('请先在脚本调试中暂停任务，再操作原网页');
-            store.activate(id); popupPages.showMain(id); uiPreferences.update({ activeModule: 'environment' }); updateViews(); emitState();
-            mainWindow.webContents.send('publishing:takeover', id); mainWindow.show(); mainWindow.focus();
-          }
-        });
-        installDeveloperDesktop({ service: developer, manager: mainWindow, icon: applicationIcon, publisher: () => publisher });
-      } catch (error) {
-        publishingToast(`开发者工具暂不可用：${error.message}；账号环境功能可以继续使用。`, 'error');
-      }
-
-      try {
-        messages = await installMessages({ window: mainWindow, directory: app.getPath('userData'), profiles: () => store.getState().profiles,
-          WebContentsView, getSession, restore: id => restores.get(id), blocked: id => blockedVaults.has(id), inspect: id => views.get(id)?.view.webContents,
-          scheduler: () => publisher?.scheduler, debugging: id => developer?.active === id && (developer.inspecting || developer.report?.status === 'recording'),
-          icon: applicationIcon, toast: publishingToast,
-          reveal: async (id, url) => {
-            const pending = mutationQueue.then(async () => { assertNotLeased(id); store.open(id); const entry = await createView(id); popupPages.showMain(id);
-              uiPreferences.update({ activeModule: 'environment' }); updateViews(); emitState();
-              const wc = entry.view.webContents;
-              if (wc.getURL() !== url) wc.loadURL(url).catch(() => {});
-              mainWindow.webContents.send('messages:opened', id); mainWindow.show(); mainWindow.focus();
-            }); mutationQueue = pending.catch(() => {}); await pending;
-          }
-        });
-      } catch (error) { publishingToast(`私信监测不可用：${error.message}。原账号环境可继续使用。`, 'error'); }
-
-      try {
-        analytics = await installAnalytics({ window: mainWindow, directory: app.getPath('userData'), profiles: () => store.getState().profiles,
-          WebContentsView, getSession, restore: id => restores.get(id), blocked: id => blockedVaults.has(id),
-          scheduler: () => publisher?.scheduler, debugging: id => developer?.active === id && (developer.inspecting || developer.report?.status === 'recording'),
-          toast: publishingToast,
-          reveal: async (id, url) => {
-            const pending = mutationQueue.then(async () => { assertNotLeased(id); store.open(id); const entry = await createView(id); popupPages.showMain(id);
-              uiPreferences.update({ activeModule: 'environment' }); updateViews(); emitState();
-              if (entry.view.webContents.getURL() !== url) entry.view.webContents.loadURL(url).catch(() => {});
-              mainWindow.webContents.send('messages:opened', id); mainWindow.show(); mainWindow.focus();
-            }); mutationQueue = pending.catch(() => {}); await pending;
-          }
-        });
-      } catch (error) { publishingToast(`运营数据采集不可用：${error.message}。原账号环境可继续使用。`, 'error'); }
-
     } catch (error) {
       dialog.showErrorBox('无法读取账号环境', `${error.message}\n数据位置：${app.getPath('userData')}\n请先备份原目录，再检查 profiles.json；原有数据未被覆盖。`);
       canQuit = true;
@@ -893,10 +732,6 @@ if (!app.requestSingleInstanceLock()) {
           saveWindowLayout();
         }
       } catch { /* UI state must not prevent browser data from being flushed. */ }
-      if (developer) { try { await developer.close(); } catch { /* Optional debug data must not prevent account data from being flushed. */ } }
-      if (messages) await messages.shutdown();
-      if (analytics) await analytics.shutdown();
-      if (publisher) await publisher.shutdown();
       await mutationQueue;
       for (const id of sessions.keys()) popupPages?.closeEnvironment(id);
       await Promise.all([...sessions.keys()].map(id => captureDocumentState(id)));
