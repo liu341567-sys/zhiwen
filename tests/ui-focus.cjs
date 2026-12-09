@@ -173,7 +173,10 @@ async function verifyInputFocus({ shell, state, ids, check, prefix, screenshot, 
 
     await shell.locator('#environment-navigation').click();
     await eventually(async () => (await state()).activeId === null, 'overview for Enter activation');
-    await shell.keyboard.press('Tab');
+    for (const id of ['sidebar-toggle', 'sidebar-create', 'profile-search']) {
+      await shell.keyboard.press('Tab');
+      await eventually(() => shell.evaluate(id => document.activeElement.id === id, id), `keyboard focus reaches ${id}`);
+    }
     await shell.keyboard.press('Tab');
     await waitFocus(`open:${ids[0]}`);
     await shell.keyboard.press('Enter');

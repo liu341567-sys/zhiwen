@@ -1,7 +1,7 @@
 {
   "name": "qiye-browser",
   "productName": "栖页",
-  "version": "0.3.20",
+  "version": "0.3.21",
   "description": "持久化独立账号环境的桌面浏览器。",
   "main": "src/main.js",
   "license": "UNLICENSED",
