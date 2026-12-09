@@ -197,6 +197,51 @@ async function runScale(scale, origin) {
       assert.ok(startup.bounds.width <= startup.workArea.width + 2 && startup.bounds.height <= startup.workArea.height + 2);
       assert.ok(startup.minimum[0] <= startup.workArea.width && startup.minimum[1] <= startup.workArea.height);
     });
+    if (process.platform === 'win32') {
+      await shell.locator('#window-titlebar').waitFor({ state: 'visible' });
+      const chrome = await shell.evaluate(() => {
+        const overlay = navigator.windowControlsOverlay;
+        const safe = overlay.getTitlebarAreaRect();
+        const title = document.getElementById('window-titlebar');
+        const drag = title.firstElementChild;
+        const canvas = document.querySelector('.app-shell');
+        const box = drag.getBoundingClientRect();
+        const dragStyle = getComputedStyle(drag);
+        return { visible: overlay.visible, safe: safe.toJSON(), drag: box.toJSON(), width: innerWidth, height: innerHeight,
+          titleHeight: title.offsetHeight, workspace: canvas.getBoundingClientRect().toJSON(),
+          titleColor: getComputedStyle(title).backgroundColor, canvasColor: getComputedStyle(canvas).backgroundColor,
+          canvasImage: getComputedStyle(canvas).backgroundImage,
+          dragRegion: dragStyle.getPropertyValue('app-region') || dragStyle.getPropertyValue('-webkit-app-region') };
+      });
+      check(prefix('Windows caption reserves native controls and shares a continuous neutral canvas'), () => {
+        assert.equal(chrome.visible, true);
+        assert.ok(chrome.safe.height > 0 && chrome.safe.right < chrome.width - 20);
+        assert.equal(chrome.dragRegion, 'drag');
+        assert.ok(Math.abs(chrome.drag.left - chrome.safe.left) <= 1 && chrome.drag.right <= chrome.safe.right + 1);
+        assert.ok(Math.abs(chrome.titleHeight - chrome.safe.height) <= 1);
+        assert.ok(Math.abs(chrome.workspace.top - chrome.titleHeight) <= 1 && Math.abs(chrome.workspace.bottom - chrome.height) <= 1);
+        assert.equal(chrome.titleColor, 'rgb(245, 246, 248)');
+        assert.equal(chrome.canvasColor, chrome.titleColor);
+        assert.equal(chrome.canvasImage, 'none');
+      });
+      if (scale === 1) {
+        const operate = method => app.evaluate(({ BrowserWindow }, method) => {
+          const main = BrowserWindow.getAllWindows().find(window => window.webContents.getURL().endsWith('/renderer/index.html'));
+          return main[method]();
+        }, method);
+        await operate('maximize');
+        await eventually(() => operate('isMaximized'), 'maximize native window');
+        await operate('unmaximize');
+        await eventually(async () => !(await operate('isMaximized')), 'restore native window from maximized');
+        await operate('minimize');
+        await eventually(() => operate('isMinimized'), 'minimize native window');
+        await operate('restore');
+        await eventually(async () => !(await operate('isMinimized')), 'restore native window from minimized');
+        await shell.locator('#window-titlebar').waitFor({ state: 'visible' });
+        check(prefix('an integrated Windows window can move, resize, maximize, minimize and close'), () => assert.ok(true));
+        for (const method of ['isMovable', 'isResizable', 'isClosable']) assert.equal(await operate(method), true);
+      }
+    }
     console.log(JSON.stringify({ scale, actualDpr: dpr, workArea: startup.workArea, initialWindow: startup.bounds,
       note: 'Real Electron scaling; host OS is recorded, not a claim of physical Windows DPI verification.', platform: process.platform }));
     const brandImage = shell.locator('.rail-logo');

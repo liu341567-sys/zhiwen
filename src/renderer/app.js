@@ -3,6 +3,12 @@
 (() => {
   const api = window.browserAPI;
   const $ = (id) => document.getElementById(id);
+  const windowControls = navigator.windowControlsOverlay;
+  if (windowControls) {
+    const syncTitlebar = () => { $('window-titlebar').hidden = !windowControls.visible; };
+    windowControls.addEventListener('geometrychange', syncTitlebar);
+    syncTitlebar();
+  }
   const avatarColors = [
     { name: 'orange', value: '#e87941' },
     { name: 'green', value: '#5b8d79' },

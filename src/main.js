@@ -16,6 +16,8 @@ app.setName('栖页');
 if (process.platform === 'win32') app.setAppUserModelId('com.qiye.browser');
 const iconDirectory = app.isPackaged ? path.join(process.resourcesPath, 'brand-icons') : path.join(__dirname, 'assets');
 const applicationIcon = path.join(iconDirectory, process.platform === 'win32' ? 'qiye.ico' : 'qiye.png');
+// Match the renderer's window surface before its stylesheet has loaded.
+const windowChrome = { color: '#f5f6f8', symbolColor: '#414957', height: 32 };
 // Use one browser identity for documents and Service Workers before creating
 // any network context. Keep the real OS/Chromium version and native metadata.
 const applicationProduct = `${app.getName().replace(/ /g, '')}/${app.getVersion()}`;
@@ -659,7 +661,8 @@ async function createWindow() {
     minHeight: Math.min(600, workArea.height),
     title: '栖页 · 多账号浏览器',
     icon: applicationIcon,
-    backgroundColor: '#ecf2ff',
+    backgroundColor: windowChrome.color,
+    ...(process.platform === 'win32' && { titleBarStyle: 'hidden', titleBarOverlay: windowChrome }),
     autoHideMenuBar: true,
     show: false,
     webPreferences: {

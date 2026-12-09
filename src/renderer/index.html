@@ -9,7 +9,10 @@
     <script src="./navigation.js" defer></script>
     <script src="./app.js" defer></script>
   </head>
-  <body class="navigation-loading">
+  <body class="app-window navigation-loading">
+    <header id="window-titlebar" class="window-titlebar" aria-hidden="true" hidden>
+      <div class="window-drag-region">栖页 · 多账号浏览器</div>
+    </header>
     <div class="startup-status" role="status">正在载入环境…</div>
     <div class="app-shell" data-page="home">
       <nav id="global-navigation" class="global-navigation" aria-label="主导航">

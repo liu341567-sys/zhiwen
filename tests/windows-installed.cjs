@@ -357,6 +357,19 @@ async function main() {
     assert.match(brand.source, /\/assets\/qiye-vertical\.png$/);
     assert.equal(await shell.locator('#environment-sidebar-content .brand, .brand-logo, #sidebar-collapse, #sidebar-expand, #settings-sidebar-toggle').count(), 0);
     await shell.locator('#home-view').waitFor({ state: 'visible' });
+    await shell.locator('#window-titlebar').waitFor({ state: 'visible' });
+    const windowChrome = await shell.evaluate(() => {
+      const overlay = navigator.windowControlsOverlay;
+      const title = document.getElementById('window-titlebar');
+      const app = document.querySelector('.app-shell');
+      return { overlay: overlay.visible, height: title.offsetHeight, safe: overlay.getTitlebarAreaRect().toJSON(),
+        titlePaint: getComputedStyle(title).backgroundColor, canvasPaint: getComputedStyle(app).backgroundColor,
+        gap: app.getBoundingClientRect().top - title.getBoundingClientRect().bottom };
+    });
+    assert.ok(windowChrome.overlay && windowChrome.height > 0 && windowChrome.safe.width > 0);
+    assert.equal(windowChrome.titlePaint, 'rgb(245, 246, 248)');
+    assert.equal(windowChrome.titlePaint, windowChrome.canvasPaint);
+    assert.ok(Math.abs(windowChrome.gap) <= 1);
     assert.equal(await shell.locator('#secondary-sidebar').isVisible(), false);
     assert.equal(await shell.locator('#tab-bar').isVisible(), false);
     assert.equal(await shell.locator('#home-saved-count').textContent(), '1');
@@ -523,7 +536,7 @@ async function main() {
     await closeNormally(instance);
     instance = null;
     fs.writeFileSync(path.join(outputDirectory, 'installed-check.json'), JSON.stringify({
-      passed: true, brand: expectedBrand, closeMethod: 'WM_CLOSE',
+      passed: true, brand: expectedBrand, closeMethod: 'WM_CLOSE', windowChrome,
       nativeElectronLaunch: true, profileCreatedEditedReopenedAndRestarted: true,
       persistentAndSessionCookiesRestored: true, localAndSessionStorageRestored: true,
       localPlatformImageCount: platformImages.length, platformAssociationAndIconRestored: true,
