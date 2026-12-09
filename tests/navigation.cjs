@@ -207,13 +207,14 @@ async function run(scale, origin) {
     await disclosure.evaluate(node => Promise.allSettled(node.getAnimations().map(animation => animation.finished)));
     assert.ok((await disclosure.boundingBox()).height > 20);
     await shell.screenshot({ path: path.join(output, `navigation-${scale}-settings.png`) });
-    await pathButton.click();
     await shell.keyboard.press('Control+t');
     assert.equal(await shell.locator('#profile-dialog').isVisible(), false);
     await environment().click();
     await shell.locator('#browser-view').waitFor({ state: 'visible' });
     assert.equal(await shell.locator('#secondary-sidebar').isVisible(), true);
     assert.equal(await shell.locator('#data-path-button').isVisible(), false);
+    assert.equal(await shell.locator('#settings-view').evaluate(node => getComputedStyle(node).opacity), '0');
+    await disclosure.waitFor({ state: 'hidden' });
     assert.equal((await state()).activeId, ids[30]);
     await until(() => identity().then(v => v[0].visible), 'native account after leaving Settings');
     assert.equal((await identity())[0].wc, baseNative[0].wc);

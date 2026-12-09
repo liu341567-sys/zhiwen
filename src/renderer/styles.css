@@ -45,7 +45,7 @@ button, input, textarea, .search-field, .address-field, .profile-row, .tab, .pro
 }
 .workspace-deck { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
 .workspace-view { position: absolute; inset: 0; }
-:is(.workspace-view, #overview-view, #browser-view)[inert] { visibility: hidden; pointer-events: none; }
+:is(.workspace-view, #overview-view, #browser-view)[inert] { opacity: 0; visibility: hidden; pointer-events: none; }
 .environment-workspace { display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
 .sidebar {
   display: flex;
@@ -360,7 +360,7 @@ button, input, textarea, .search-field, .address-field, .profile-row, .tab, .pro
 .storage-card h2 { margin: 0; font-size: var(--font-title); font-weight: var(--weight-bold); }
 .storage-status { display: flex; align-items: center; gap: 7px; margin: 3px 0 0; color: var(--secondary); }
 .storage-description { margin: var(--space-4) 0; color: var(--secondary); }
-.disclosure { display: grid; grid-template-rows: 1fr; opacity: 1; visibility: visible; transition: grid-template-rows var(--motion-disclosure) var(--ease-standard), opacity var(--motion-feedback) var(--ease-standard), visibility var(--motion-disclosure); }
+.disclosure { display: grid; grid-template-rows: 1fr; opacity: 1; visibility: inherit; transition: grid-template-rows var(--motion-disclosure) var(--ease-standard), opacity var(--motion-feedback) var(--ease-standard), visibility var(--motion-disclosure); }
 .disclosure[inert] { grid-template-rows: 0fr; opacity: 0; visibility: hidden; }
 .disclosure-clip { min-height: 0; overflow: hidden; }
 .data-path-button svg { transition: transform var(--motion-disclosure) var(--ease-standard); }

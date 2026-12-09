@@ -247,6 +247,7 @@ async function assertInstalledCreationLayout(shell, accountPage, outputDirectory
     await shell.locator('#sidebar-create').click();
     await shell.locator('#profile-dialog').waitFor({ state: 'visible' });
     await shell.waitForFunction(() => document.activeElement.id === 'profile-name' && document.getElementById('profile-dialog-body').scrollTop <= 1);
+    await shell.locator('#profile-dialog').evaluate(node => Promise.allSettled(node.getAnimations().map(animation => animation.finished)));
     await shell.mouse.move(2, 2);
     await shell.waitForFunction(() => { const button = document.getElementById('profile-save'); return !button.matches(':hover') &&
       button.getAnimations().every(animation => animation.playState !== 'running'); });
