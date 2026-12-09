@@ -668,7 +668,7 @@ async function createWindow() {
     minHeight: Math.min(600, workArea.height),
     title: '栖页 · 多账号浏览器',
     icon: applicationIcon,
-    backgroundColor: '#f4f5f7',
+    backgroundColor: '#ecf2ff',
     autoHideMenuBar: true,
     show: false,
     webPreferences: {

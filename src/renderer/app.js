@@ -15,6 +15,7 @@
     plus: ['M12 5v14M5 12h14'],
     home: ['m3 10 9-7 9 7v10h-6v-6H9v6H3Z'],
     grid: ['M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z'],
+    chart: ['M4 20h16M7 15V9m5 6V5m5 10v-4'],
     search: ['M21 21l-5-5', 'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0Z'],
     'chevron-right': ['m9 5 7 7-7 7'],
     'arrow-left': ['M19 12H5m6-6-6 6 6 6'],
@@ -572,7 +573,12 @@
     if (custom) rows.push({ name: '自定义网址', count: custom });
     if (unknown) rows.push({ name: '未识别平台', count: unknown });
     rows.sort((a, b) => b.count - a.count);
-    const fingerprint = JSON.stringify([total, opened, rows, available]);
+    const openedIds = new Set(state.openTabs.map(tab => tab.id));
+    const previews = [...state.profiles.filter(profile => openedIds.has(profile.id)),
+      ...state.profiles.filter(profile => !openedIds.has(profile.id))].slice(0, 3).map(profile => ({
+      name: profile.name, image: findPlatform(profile.platformId)?.iconResource, opened: openedIds.has(profile.id)
+    }));
+    const fingerprint = JSON.stringify([total, opened, rows, available, previews]);
     if (fingerprint === homeFingerprint) return;
     homeFingerprint = fingerprint;
     $('home-saved-count').textContent = String(total);
@@ -586,7 +592,9 @@
       meter.max = total;
       meter.value = count;
       meter.setAttribute('aria-hidden', 'true');
-      row.append(brand, element('span', 'home-platform-name', name), meter, element('span', 'home-platform-value', `${count} 个`));
+      row.append(brand, element('span', 'home-platform-name', name), meter,
+        element('span', 'home-platform-percent', `${Math.round(count * 100 / total)}%`),
+        element('span', 'home-platform-value', `${count} 个`));
       return row;
     }));
     list.hidden = rows.length === 0;
@@ -598,6 +606,19 @@
       item.append(platformIcon(preset.iconResource, 'home-platform-icon'), element('span', '', preset.displayName));
       return item;
     }));
+    const environments = $('home-environments');
+    environments.replaceChildren(...previews.map(({ name, image, opened }) => {
+      const tile = element('li', 'home-environment');
+      const label = element('span', 'home-environment-label');
+      label.title = name;
+      label.append(platformIcon(image, 'home-platform-icon'), element('span', 'home-environment-name', name));
+      const status = element('span', 'home-environment-status', opened ? '已打开' : '已保存');
+      status.prepend(element('span', opened ? 'status-dot' : 'status-dot closed'));
+      tile.append(label, status);
+      return tile;
+    }));
+    environments.hidden = !previews.length;
+    $('home-environments-empty').hidden = Boolean(previews.length);
   }
 
   function renderNavigation() {
@@ -957,7 +978,7 @@
     if (!showingHome()) $('environment-navigation').focus({ preventScroll: true });
   });
   $('home-motion-toggle').addEventListener('click', (event) => {
-    const paused = $('home-session-art').classList.toggle('is-paused');
+    const paused = $('home-hero-art').classList.toggle('is-paused');
     event.currentTarget.textContent = paused ? '播放动效' : '暂停动效';
   });
   for (const id of ['environment-navigation', 'error-overview']) {
