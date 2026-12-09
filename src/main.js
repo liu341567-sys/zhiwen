@@ -9,6 +9,7 @@ const { CookieVault } = require('./cookie-vault');
 const { userAgentForMode } = require('./browser-identity');
 const { LoginDiagnostics, PAGE_OBSERVATION_SCRIPT } = require('./login-diagnostics');
 const platformPresets = require('./platform-presets.json');
+const { platformForPage } = require('./platform-for-page');
 const { PopupPages, needsPopup } = require('./internal-tabs');
 
 app.setName('栖页');
@@ -32,6 +33,7 @@ const pendingDocumentRestores = new Map();
 let store;
 let vault;
 let mainWindow;
+let landingPage = 'home';
 let bounds = { x: 276, y: 128, width: 900, height: 640 };
 let backingBounds = bounds;
 let overlayVisible = false;
@@ -101,17 +103,20 @@ function snapshot() {
     uiPreferences: uiPreferences.get(),
     platformPresets,
     activeId: state.activeId,
+    landingPage,
     openTabs: state.openIds.map(id => {
       const popup = popupPages?.activePopup(id);
       const entry = popup || views.get(id);
       const wc = entry?.view.webContents;
       const usable = wc && !wc.isDestroyed();
       const fallbackUrl = popup ? 'about:blank' : store.get(id).lastUrl;
+      const url = (usable && wc.getURL()) || fallbackUrl;
       return {
         id, pageId: popup?.id || id, popupActive: Boolean(popup),
         popupAvailable: Boolean(popup || popupPages?.forEnvironment(id).length),
         title: usable ? wc.getTitle() : '',
-        url: usable ? wc.getURL() || fallbackUrl : fallbackUrl,
+        url,
+        pagePlatformId: platformForPage(url)?.id ?? null,
         loading: usable ? wc.isLoading() : false,
         canGoBack: usable ? wc.navigationHistory.canGoBack() : false,
         canGoForward: usable ? wc.navigationHistory.canGoForward() : false,
@@ -138,7 +143,7 @@ function updateViews() {
     height: Math.max(0, Math.min(bounds.height, height - bounds.y))
   };
   const activeId = store.getState().activeId;
-  // Keep background accounts at a usable viewport size while the overview is open.
+  // Keep background accounts at a usable viewport size while a landing page is open.
   const renderBounds = safeBounds.width > 0 && safeBounds.height > 0 ? safeBounds : {
     x: Math.min(backingBounds.x, width), y: Math.min(backingBounds.y, height),
     width: Math.max(0, Math.min(backingBounds.width, width - backingBounds.x)),
@@ -534,11 +539,16 @@ function registerIPC() {
   handle('create', async input => {
     const profile = store.create(input);
     store.open(profile.id);
+    landingPage = 'environment';
     await createView(profile.id);
   });
   handle('update', (id, input) => { store.update(id, input); });
   handle('move', (id, beforeId) => { store.move(id, beforeId); });
-  handle('open', async id => { store.open(id); await createView(id); });
+  handle('open', async id => {
+    store.open(id);
+    landingPage = 'environment';
+    await createView(id);
+  });
   handle('toggle-popup', id => {
     if (id !== store.getState().activeId) throw new Error('请先切换到此环境');
     popupPages.toggle(id);
@@ -562,7 +572,11 @@ function registerIPC() {
     documentStates.delete(id);
     store.remove(id);
   });
-  handle('overview', () => store.activate(null));
+  handle('overview', (page = 'environment') => {
+    if (page !== 'home' && page !== 'environment') throw new Error('无效的导航页面');
+    landingPage = page;
+    store.activate(null);
+  });
   handle('navigate', url => {
     const target = normalizeUrl(url);
     const entry = activePage();
@@ -652,7 +666,7 @@ async function createWindow() {
     height: Math.min(size?.height || 940, workArea.height),
     minWidth: Math.min(900, workArea.width),
     minHeight: Math.min(600, workArea.height),
-    title: '栖页 · 账号工作空间',
+    title: '栖页 · 多账号浏览器',
     icon: applicationIcon,
     backgroundColor: '#f4f5f7',
     autoHideMenuBar: true,
@@ -704,6 +718,7 @@ if (!app.requestSingleInstanceLock()) {
     try {
       store = new ProfileStore(app.getPath('userData'));
       uiPreferences = new UIPreferences(app.getPath('userData'));
+      if (store.getState().activeId) landingPage = 'environment';
       vault = new CookieVault(app.getPath('userData'), safeStorage);
       registerIPC();
       const startup = mutationQueue.then(() => createWindow());

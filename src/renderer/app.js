@@ -3,16 +3,17 @@
 (() => {
   const api = window.browserAPI;
   const $ = (id) => document.getElementById(id);
-  const colors = [
-    { name: 'orange', label: '橙色', value: '#e87941' },
-    { name: 'green', label: '绿色', value: '#5b8d79' },
-    { name: 'blue', label: '蓝色', value: '#658ac0' },
-    { name: 'purple', label: '紫色', value: '#9473b5' },
-    { name: 'gold', label: '金色', value: '#c39c49' },
-    { name: 'pink', label: '粉色', value: '#ca7181' },
+  const avatarColors = [
+    { name: 'orange', value: '#e87941' },
+    { name: 'green', value: '#5b8d79' },
+    { name: 'blue', value: '#658ac0' },
+    { name: 'purple', value: '#9473b5' },
+    { name: 'gold', value: '#c39c49' },
+    { name: 'pink', value: '#ca7181' },
   ];
   const iconPaths = {
     plus: ['M12 5v14M5 12h14'],
+    home: ['m3 10 9-7 9 7v10h-6v-6H9v6H3Z'],
     grid: ['M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z'],
     search: ['M21 21l-5-5', 'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0Z'],
     'chevron-right': ['m9 5 7 7-7 7'],
@@ -33,7 +34,7 @@
     globe: ['M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z', 'M2 12h20M12 2a17 17 0 0 1 0 20 17 17 0 0 1 0-20Z'],
     pencil: ['m15 5 4 4M4 16l12-12a2.8 2.8 0 0 1 4 4L8 20l-5 1 1-5Z'],
   };
-  let state = { profiles: [], openTabs: [], activeId: null, dataPath: '', platformPresets: [] };
+  let state = { profiles: [], openTabs: [], activeId: null, landingPage: 'home', dataPath: '', platformPresets: [] };
   let previousActiveId = null;
   let previousPageId;
   let editId = null;
@@ -118,7 +119,7 @@
     return node;
   }
 
-  function colorName(value) { return (colors.find((item) => item.value === value) || colors[0]).name; }
+  function colorName(value) { return (avatarColors.find((item) => item.value === value) || avatarColors[0]).name; }
   function findProfile(id) { return state.profiles.find((profile) => profile.id === id); }
   function isOpen(id) { return state.openTabs.some((tab) => tab.id === id); }
   function activeTab() { return state.openTabs.find((tab) => tab.id === state.activeId); }
@@ -236,9 +237,9 @@
   }
 
   function toastBounds() {
-    const toolbar = document.querySelector('.navigation-toolbar').getBoundingClientRect();
+    const chrome = document.querySelector(activeTab() ? '.navigation-toolbar' : '.tab-bar').getBoundingClientRect();
     const main = document.querySelector('.main-panel').getBoundingClientRect();
-    return { x: Math.round(main.left), y: Math.round(toolbar.bottom), width: Math.round(main.width) };
+    return { x: Math.round(main.left), y: Math.round(chrome.bottom), width: Math.round(main.width) };
   }
 
   function notify(message, type = 'success') {
@@ -305,8 +306,6 @@
     const filtered = state.profiles.filter((profile) => `${profile.name} ${profile.notes || ''}`.toLocaleLowerCase().includes(query));
     $('profile-count').textContent = String(state.profiles.length);
     $('overview-count').textContent = String(state.profiles.length);
-    $('sidebar-overview').classList.toggle('active', !state.activeId);
-    $('sidebar-overview').setAttribute('aria-current', state.activeId ? 'false' : 'page');
     // A captured gesture keeps its existing nodes and insertion markers until
     // release. Normal updates reconcile by UUID without remounting icons.
     if (!profileDrag) {
@@ -359,7 +358,7 @@
       open.setAttribute('aria-label', `${isOpen(profile.id) ? '切换到' : '打开'}环境：${profile.name}`);
       open.dataset.focusKey = `card-open:${profile.id}`;
       footer.append(cardStatus, open);
-      card.append(top, title, element('p', 'card-note', profile.notes || '暂无备注，可在编辑中记录账号用途。'), footer);
+      card.append(top, title, element('p', 'card-note', profile.notes || '暂无备注'), footer);
       return card;
     }));
     }
@@ -513,14 +512,22 @@
   }, { capture: true });
   window.addEventListener('blur', () => finishProfileDrag());
 
+  function tabPlatformIcon(tab) {
+    const platform = findPlatform(tab.pagePlatformId);
+    const mark = element('span', 'tab-platform-icon');
+    mark.setAttribute('aria-hidden', 'true');
+    if (platform) {
+      const image = element('img', 'tab-platform-image');
+      image.alt = '';
+      image.draggable = false;
+      image.addEventListener('error', () => mark.replaceChildren(icon('globe')), { once: true });
+      image.src = platform.iconResource;
+      mark.append(image);
+    } else mark.append(icon('globe'));
+    return mark;
+  }
+
   function renderTabs() {
-    const overview = element('div', `tab overview-tab${state.activeId ? '' : ' active'}`);
-    const home = button('tab-select', '工作空间', () => action('showOverview'), 'grid');
-    home.role = 'tab';
-    home.setAttribute('aria-selected', String(!state.activeId));
-    home.setAttribute('aria-controls', 'overview-view');
-    home.dataset.focusKey = 'overview-tab';
-    overview.append(home);
     const tabs = state.openTabs.map((tab) => {
       const profile = findProfile(tab.id);
       if (!profile) return null;
@@ -530,9 +537,7 @@
       select.setAttribute('aria-selected', String(state.activeId === tab.id));
       select.setAttribute('aria-controls', 'browser-view');
       select.dataset.focusKey = `tab:${tab.id}`;
-      const dot = element('span', 'tab-color-dot');
-      dot.dataset.color = colorName(profile.color);
-      select.append(dot, element('span', '', profile.name));
+      select.append(tabPlatformIcon(tab), element('span', '', profile.name));
       select.title = `${profile.name}${tab.title ? ` · ${tab.title}` : ''}`;
       const close = button('icon-button tab-close', '', () => action('closeProfile', tab.id), 'x');
       close.title = '关闭环境标签页（保留环境数据）';
@@ -541,13 +546,23 @@
       root.append(select, close);
       return root;
     }).filter(Boolean);
-    $('tab-list').replaceChildren(overview, ...tabs);
+    $('tab-list').replaceChildren(...tabs);
   }
 
   function renderNavigation() {
     const tab = activeTab();
-    $('overview-view').hidden = Boolean(tab);
+    const home = !tab && state.landingPage === 'home';
+    $('home-view').hidden = !home;
+    const directory = $('overview-view');
+    const revealDirectory = directory.hidden && !home && !tab;
+    directory.hidden = home || Boolean(tab);
+    if (revealDirectory) navigation.restoreDirectoryScroll();
     $('browser-view').hidden = !tab;
+    document.querySelector('.navigation-toolbar').hidden = !tab;
+    for (const [id, current] of [['home-navigation', home], ['environment-navigation', !home]]) {
+      $(id).classList.toggle('active', current);
+      $(id).setAttribute('aria-current', current ? 'page' : 'false');
+    }
     $('back-button').disabled = !tab?.canGoBack;
     $('forward-button').disabled = !tab?.canGoForward;
     $('reload-button').disabled = !tab;
@@ -594,7 +609,7 @@
       const browsing = Boolean(activeTab());
       const bounds = { x: Math.round(rect.x), y: Math.round(rect.y), width: browsing ? Math.round(rect.width) : 0, height: browsing ? Math.round(rect.height) : 0 };
       if (!browsing) {
-        const available = $('overview-view').getBoundingClientRect();
+        const available = $(state.landingPage === 'home' ? 'home-view' : 'overview-view').getBoundingClientRect();
         bounds.backing = { x: Math.round(available.x), y: Math.round(available.y), width: Math.round(available.width), height: Math.round(available.height) };
       }
       const key = JSON.stringify(bounds);
@@ -621,25 +636,6 @@
     $('delete-confirm').textContent = value ? '正在删除…' : '永久删除';
   }
 
-  function selectColor(value) {
-    const choice = $('color-choices').querySelector(`input[value="${colors.some((color) => color.value === value) ? value : colors[0].value}"]`);
-    if (choice) choice.checked = true;
-  }
-
-  for (const color of colors) {
-    const label = element('label', 'color-choice');
-    label.title = color.label;
-    const input = element('input');
-    input.type = 'radio';
-    input.name = 'color';
-    input.value = color.value;
-    input.setAttribute('aria-label', color.label);
-    const swatch = element('span', 'color-swatch');
-    swatch.dataset.color = color.name;
-    label.append(input, swatch);
-    $('color-choices').append(label);
-  }
-
   async function openProfileDialog(profile = null) {
     if (dialogIsOpen()) return;
     finishProfileDrag();
@@ -656,7 +652,6 @@
       customUrlDraft = $('profile-url').value;
       selectedPlatformId = findPlatform(profile?.platformId)?.id || null;
       syncPlatformSelection();
-      selectColor(profile?.color || colors[state.profiles.length % colors.length].value);
       $('profile-dialog-title').textContent = profile ? '编辑环境' : '新建独立环境';
       // Disable native close requests too: Chromium's repeated Escape can
       // issue a non-cancelable request after a prevented cancel event.
@@ -853,7 +848,7 @@
         invalidField = $('profile-name');
         throw new Error('请为环境填写一个名称。');
       }
-      const input = { name, notes: $('profile-notes').value.trim(), color: $('color-choices').querySelector('input:checked')?.value || colors[0].value };
+      const input = { name, notes: $('profile-notes').value.trim() };
       if (!editId) {
         const platform = findPlatform(selectedPlatformId);
         if (selectedPlatformId && !platform) throw new Error('所选平台暂不可用，请重新选择平台或填写自定义网址。');
@@ -900,10 +895,13 @@
     }
   });
 
-  for (const id of ['sidebar-create', 'tab-create', 'welcome-create', 'cards-create', 'empty-create']) $(id).addEventListener('click', () => openProfileDialog());
+  for (const id of ['sidebar-create', 'tab-create', 'cards-create', 'empty-create']) $(id).addEventListener('click', () => openProfileDialog());
   $('custom-platform').addEventListener('change', () => { if ($('custom-platform').checked) choosePlatform(null); });
   $('profile-url').addEventListener('input', () => { if (selectedPlatformId === null) customUrlDraft = $('profile-url').value; });
-  for (const id of ['sidebar-overview', 'error-overview']) $(id).addEventListener('click', () => action('showOverview'));
+  $('home-navigation').addEventListener('click', () => action('showOverview', 'home'));
+  for (const id of ['home-enter', 'environment-navigation', 'error-overview']) {
+    $(id).addEventListener('click', () => action('showOverview', 'environment'));
+  }
   $('profile-search').addEventListener('input', () => { finishProfileDrag(); renderProfiles(); });
   $('active-settings').addEventListener('click', () => { const profile = findProfile(state.activeId); if (profile) openProfileDialog(profile); });
   $('login-diagnostics-button').addEventListener('click', openDiagnosticsDialog);

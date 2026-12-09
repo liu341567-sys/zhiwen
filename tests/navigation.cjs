@@ -52,14 +52,30 @@ async function run(scale, origin) {
     await shell.evaluate(id => browserAPI.openProfile(id), ids[30]);
     let account; await until(() => { account = app.windows().find(page => page.url() === origin); return account; }, 'account');
     await account.waitForFunction(() => window.ready);
-    await account.evaluate(() => { window.navigationToken = crypto.randomUUID(); localStorage.setItem('navigation-data', 'retained'); document.cookie = 'navigation=retained;Path=/'; });
-    const token = await account.evaluate(() => window.navigationToken);
+    await account.evaluate(() => { localStorage.setItem('navigation-data', 'retained'); document.cookie = 'navigation=retained;Path=/'; });
     const baseNative = await identity();
     await shell.locator('#profile-list').evaluate(n => n.scrollTop = 1800);
     await pause(150);
     await shell.waitForFunction(() => [...document.querySelectorAll('.profile-row img')].every(img => img.complete && img.naturalWidth > 0));
     await shell.evaluate(() => window.__navRows = [...document.querySelectorAll('.profile-row')].map(row => ({ row, icon: row.querySelector('.profile-icon'), image: row.querySelector('img'), id: row.dataset.profileId })));
     const sameRows = () => shell.evaluate(() => window.__navRows.every(old => old.row.isConnected && old.row.querySelector('.profile-icon') === old.icon && old.row.querySelector('img') === old.image));
+    await app.evaluate(({ BrowserWindow }, id) => {
+      const wc = BrowserWindow.getAllWindows()[0].contentView.children.find(view => view.webContents?.profileId === id).webContents;
+      wc.session.protocol.handle('https', () => new Response('<!doctype html><title>Platform icon fixture</title>', {
+        headers: { 'Content-Type': 'text/html; charset=utf-8' }
+      }));
+    }, ids[30]);
+    const fixtureTab = shell.locator(`[data-focus-key="tab:${ids[30]}"]`);
+    for (const [url, resource] of [['https://www.toutiao.com/', 'toutiao.png'], ['https://mp.weixin.qq.com/', 'weixin-official.webp']]) {
+      await shell.evaluate(url => browserAPI.navigate(url), url);
+      await fixtureTab.locator(`img[src$="/${resource}"]`).waitFor();
+    }
+    await shell.evaluate(url => browserAPI.navigate(url), origin);
+    await account.waitForFunction(() => window.ready);
+    await fixtureTab.locator('.tab-platform-icon svg').waitFor();
+    const token = await account.evaluate(() => window.navigationToken = crypto.randomUUID());
+    assert.equal(await fixtureTab.locator('.tab-color-dot').count(), 0);
+    check(`navigation-${scale}: the tab icon follows two current platform pages and a custom page`, () => assert.ok(true));
     const initial = await layout();
     check(`navigation-${scale}: fixed rail and secondary width leave a flexible workspace`, () => { assert.equal(initial.rail.width, 64); assert.equal(initial.sidebar.width, 240); assert.ok(initial.main.width >= 360); });
     await shell.waitForFunction(() => { const logo = document.querySelector('.rail-logo'); return logo.complete && logo.naturalWidth > 0; });
@@ -84,11 +100,21 @@ async function run(scale, origin) {
       assert.equal(branding.title, '账号环境管理'); assert.equal(branding.titleFits, true); assert.ok(branding.titleGap < 30);
     });
     assert.deepEqual(await shell.locator('.global-navigation button').evaluateAll(buttons => buttons.map(button => button.id)),
-      ['environment-navigation', 'sidebar-toggle']);
+      ['home-navigation', 'environment-navigation', 'sidebar-toggle']);
     await shell.locator('#data-path-button').click();
     assert.ok((await shell.locator('#data-path-detail').textContent()).includes(directory));
     await shell.locator('#data-path-button').click();
-    check(`navigation-${scale}: the environment workspace is the only navigation entry and exposes its local data path`, () => assert.ok(true));
+    await shell.locator('#home-navigation').click();
+    await shell.locator('#home-view').waitFor({ state: 'visible' });
+    assert.equal(await shell.locator('#overview-view').isVisible(), false);
+    assert.equal(await shell.locator('#tab-list .tab').count(), 1);
+    assert.equal(await shell.locator('#home-enter').innerText(), '立即使用');
+    await shell.locator('#home-enter').click();
+    await shell.locator('#overview-view').waitFor({ state: 'visible' });
+    assert.equal(await shell.locator('#profile-cards .profile-card').count(), ids.length);
+    await shell.locator(`[data-focus-key="tab:${ids[30]}"]`).click();
+    await until(() => identity().then(v => v[0].visible), 'original native page after landing-page navigation');
+    check(`navigation-${scale}: Home and the account directory are separate, and switching preserves open tabs`, () => assert.ok(true));
     await shell.locator('#sidebar-toggle').click();
     await until(() => shell.locator('.app-shell').getAttribute('class').then(c => c.includes('sidebar-collapsed')), 'collapsed');
     await until(() => identity().then(v => v[0].bounds.x === 64), 'expanded native account viewport');
@@ -102,6 +128,7 @@ async function run(scale, origin) {
       window.__sidebarObserver.observe(document.querySelector('.app-shell'), { attributes: true, attributeFilter: ['class'], attributeOldValue: true });
     });
     await environment().click();
+    await shell.locator('#overview-view').waitFor({ state: 'visible' });
     assert.equal(await shell.locator('#secondary-sidebar').isVisible(), false);
     assert.deepEqual((await layout()).main, collapsed.main);
     assert.equal((await state()).uiPreferences.sidebarCollapsed, true);
@@ -110,6 +137,8 @@ async function run(scale, origin) {
     check(`navigation-${scale}: a normal environment click keeps the sidebar hidden without a transient cover or changing layout preference`, () => {
       assert.ok(transitions.every(value => value.includes('sidebar-collapsed') && !value.includes('sidebar-overlay')));
     });
+    await shell.locator(`[data-focus-key="tab:${ids[30]}"]`).click();
+    await until(() => identity().then(v => v[0].visible), 'native account visible before preview');
     await preview();
     await until(() => shell.locator('.app-shell').getAttribute('class').then(c => c.includes('sidebar-overlay')), 'explicit temporary cover');
     // Wall-clock delay is not proof that Chromium's compositor completed the

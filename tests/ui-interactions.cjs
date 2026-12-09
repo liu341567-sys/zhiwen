@@ -497,7 +497,7 @@ async function verifyInteractions(context) {
     await shell.evaluate(id => window.browserAPI.closeProfile(id), concurrent.id);
     await shell.evaluate(id => window.browserAPI.deleteProfile(id), concurrent.id);
     expected = expected.filter(id => id !== concurrent.id);
-    await shell.locator('#sidebar-overview').click();
+    await shell.locator('#environment-navigation').click();
     await shell.locator(key('open', clickTarget)).click();
     await eventually(async () => (await state()).activeId === clickTarget, 'account reactivated after overview');
     check(prefix('switching pages and reopening an environment preserve the saved sidebar order'), () => assert.deepEqual(disk().profiles.map(profile => profile.id), expected));

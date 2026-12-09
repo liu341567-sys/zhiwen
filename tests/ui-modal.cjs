@@ -61,7 +61,6 @@ async function verifyCreateModal(context) {
     notes: document.getElementById('profile-notes').value,
     url: document.getElementById('profile-url').value,
     selected: [...document.querySelectorAll('#profile-form input[name="platform"]:checked')].map(input => input.value),
-    color: document.querySelector('#color-choices input:checked')?.value,
   }));
   const positionedField = selector => shell.locator(selector).evaluate(node => {
     const rect = node.getBoundingClientRect(), body = document.getElementById('profile-dialog-body').getBoundingClientRect();
@@ -173,7 +172,7 @@ async function verifyCreateModal(context) {
     await shell.locator('#profile-name').fill('三段弹窗验证草稿');
     await shell.locator('#profile-notes').fill('表单滚动、背景点击与 Escape 均不能改变此备注');
     await shell.locator('#profile-url').fill(`${origin}/modal-layout-draft`);
-    await shell.locator('#color-choices input').last().check();
+    assert.equal(await shell.locator('#profile-form input[name="color"]').count(), 0);
     await shell.locator('#platform-presets input').last().check();
     const savedDraft = await draft();
     const selectedState = await shell.evaluate(() => ({ hidden: document.getElementById('profile-url-field').hidden,
@@ -188,7 +187,7 @@ async function verifyCreateModal(context) {
       await shell.keyboard.press('Escape');
       assert.deepEqual(await draft(), savedDraft, 'Repeated Escape and backdrop clicks retain all draft fields at every scroll position');
     }
-    check(prefix('top/middle/bottom scrolling, six backdrop clicks and repeated Escape preserve the selected platform, color and complete draft'), () => assert.equal(savedDraft.open, true));
+    check(prefix('top/middle/bottom scrolling, six backdrop clicks and repeated Escape preserve the selected platform and complete draft'), () => assert.equal(savedDraft.open, true));
     await shell.locator('#custom-platform').check();
     const restoredCustomUrl = await shell.locator('#profile-url').inputValue();
     check(prefix('returning from a preset restores the custom URL draft in the independently scrolling body'), () => assert.equal(restoredCustomUrl, `${origin}/modal-layout-draft`));
@@ -227,7 +226,6 @@ async function verifyCreateModal(context) {
     assert.deepEqual((await state()).profiles.map(profile => profile.id), profileIds, 'Every failed submit retains the existing account list');
     check(prefix('invalid custom URL is focused and fully exposed while existing environments remain unchanged'), () => assert.ok(invalidUrl.focused && invalidUrl.fullyVisible));
     assert.equal((await draft()).notes, savedDraft.notes);
-    assert.equal((await draft()).color, savedDraft.color);
     const afterValidation = await snapshot();
     assertPinned(await scrollTo(1), afterValidation, 'scrolling after validation');
 

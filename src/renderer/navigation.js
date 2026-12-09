@@ -126,7 +126,6 @@ window.createNavigationController = ({ api, icon, changed, beforeChange, blocked
   }
 
   const preview = guarded(showOverlay);
-  environmentButton.addEventListener('click', guarded(closeOverlay));
   environmentButton.addEventListener('contextmenu', event => {
     event.preventDefault();
     preview();
@@ -185,6 +184,12 @@ window.createNavigationController = ({ api, icon, changed, beforeChange, blocked
       return preferences ? layoutPreferences() : null;
     },
     environmentVisible,
-    environmentAction: closeOverlay,
+    restoreDirectoryScroll() {
+      if (preferences) overview.scrollTop = preferences.overviewScroll;
+    },
+    async environmentAction() {
+      collect();
+      await closeOverlay();
+    },
   };
 };

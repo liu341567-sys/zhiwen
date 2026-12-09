@@ -60,7 +60,7 @@ async function run(scale) {
   }
   async function tabIds(expected) {
     assert.deepEqual((await state()).openTabs.map(tab => tab.id), expected);
-    await until(async () => (await shell.locator('#tab-list .tab:not(.overview-tab)').count()) === expected.length,
+    await until(async () => (await shell.locator('#tab-list .tab').count()) === expected.length,
       'environment tab count: ' + expected.length);
   }
   async function closeApp() { if (!app) return; const process = app.process(); await app.evaluate(({ app }) => app.quit()); await until(() => process.exitCode !== null, 'normal exit'); await app.close().catch(() => {}); app = null; }

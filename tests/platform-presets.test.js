@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const presets = require('../src/platform-presets.json');
+const { platformForPage } = require('../src/platform-for-page');
 const { ProfileStore, partitionFor } = require('../src/profile-store');
 
 // These are the supplied creator-center destinations, including full paths
@@ -38,6 +39,15 @@ test('the nine presets retain their complete supplied creator-center URLs', () =
     assert.equal(typeof preset.displayName, 'string');
     assert.ok(preset.displayName);
   }
+});
+
+test('tab platform follows the current page domain, including custom and subdomain URLs', () => {
+  for (const [id, url] of Object.entries(destinations)) assert.equal(platformForPage(url)?.id, id);
+  assert.equal(platformForPage('https://www.toutiao.com/')?.id, 'toutiao');
+  assert.equal(platformForPage('https://www.douyin.com./video/')?.id, 'douyin');
+  for (const url of ['about:blank', 'https://www.baidu.com/', 'https://weixin.qq.com/',
+    'https://creator.douyin.com.example.test/', 'https://notdouyin.com/',
+    'https://douyin.com@example.test/', 'file:///douyin.com/']) assert.equal(platformForPage(url), undefined);
 });
 
 for (const [platformId, launchUrl] of Object.entries(destinations)) {

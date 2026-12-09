@@ -377,11 +377,17 @@ async function main() {
       return { x: r.x, width: r.width };
     });
     assert.deepEqual(await shell.locator('.global-navigation button').evaluateAll(buttons => buttons.map(button => button.id)),
-      ['environment-navigation', 'sidebar-toggle']);
+      ['home-navigation', 'environment-navigation', 'sidebar-toggle']);
     assert.equal(fs.existsSync(path.join(path.dirname(executable), 'resources', 'media')), false);
 
     assert.equal((await shell.evaluate(() => browserAPI.getState())).activeId, id);
-    await shell.locator('#environment-navigation').click();
+    await shell.locator('#home-navigation').click();
+    await shell.locator('#home-view').waitFor({ state: 'visible' });
+    await shell.locator('#home-enter').click();
+    await shell.locator('#overview-view').waitFor({ state: 'visible' });
+    assert.equal(await shell.locator('#profile-cards .profile-card').count(), 2);
+    await shell.locator(`[data-focus-key="tab:${id}"]`).click();
+    await shell.locator('#browser-view').waitFor({ state: 'visible' });
     await shell.locator('#sidebar-toggle').click();
     await shell.waitForFunction(() => document.querySelector('.app-shell').classList.contains('sidebar-collapsed'));
     const collapsedNavigationLayout = await shell.evaluate(() => {
@@ -393,7 +399,10 @@ async function main() {
     assert.deepEqual(await shell.locator('#sidebar-toggle').boundingBox(), fixedToggle);
     assert.equal(await shell.locator('#secondary-sidebar').isVisible(), false);
     await shell.locator('#environment-navigation').click();
+    await shell.locator('#overview-view').waitFor({ state: 'visible' });
     assert.equal(await shell.locator('#secondary-sidebar').isVisible(), false);
+    await shell.locator(`[data-focus-key="tab:${id}"]`).click();
+    await shell.locator('#browser-view').waitFor({ state: 'visible' });
     await shell.locator('#environment-navigation').click({ button: 'right' });
     await shell.waitForFunction(() => document.querySelector('.app-shell').classList.contains('sidebar-overlay'));
     assert.deepEqual(await shell.evaluate(() => {
@@ -487,9 +496,10 @@ async function main() {
     const restored = await instance.shell.evaluate(() => window.browserAPI.getState());
     assert.equal(restored.uiPreferences.sidebarCollapsed, true);
     assert.equal(await instance.shell.locator('#secondary-sidebar').isVisible(), false);
-    assert.equal(await instance.shell.locator('#secondary-sidebar').isVisible(), false);
     await instance.shell.locator('#environment-navigation').click();
+    await instance.shell.locator('#overview-view').waitFor({ state: 'visible' });
     assert.equal(await instance.shell.locator('#secondary-sidebar').isVisible(), false);
+    await instance.shell.locator(`[data-focus-key="tab:${id}"]`).click();
     await instance.shell.locator('#sidebar-toggle').click();
     await instance.shell.locator('#secondary-sidebar').waitFor({ state: 'visible' });
     assert.equal(restored.profiles.length, 2);
