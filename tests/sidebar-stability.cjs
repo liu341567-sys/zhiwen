@@ -47,6 +47,8 @@ async function runScale(scale, origin) {
     });
     const state = () => shell.evaluate(() => window.browserAPI.getState());
     const control = (type, id) => shell.locator(`[data-focus-key="${type}:${id}"]`);
+    await shell.locator('#environment-navigation').click();
+    await shell.locator('#overview-view').waitFor({ state: 'visible' });
     const list = shell.locator('#profile-list');
     await waitFor(() => shell.evaluate(() => document.querySelectorAll('.profile-row').length === 50 &&
       [...document.querySelectorAll('.profile-row img')].every(img => img.complete && img.naturalWidth > 0 && !img.hidden)), '50 accounts and their local icons');

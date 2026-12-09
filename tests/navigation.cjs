@@ -104,21 +104,57 @@ async function run(scale, origin) {
     await shell.locator('#data-path-button').click();
     assert.ok((await shell.locator('#data-path-detail').textContent()).includes(directory));
     await shell.locator('#data-path-button').click();
+    const beforeHome = (await identity())[0];
+    const beforeHomeScroll = await shell.locator('#profile-list').evaluate(node => node.scrollTop);
     await shell.locator('#home-navigation').click();
     await shell.locator('#home-view').waitFor({ state: 'visible' });
     assert.equal(await shell.locator('#overview-view').isVisible(), false);
-    assert.equal(await shell.locator('#tab-list .tab').count(), 1);
+    for (const selector of ['#secondary-sidebar', '#tab-bar', '#sidebar-toggle']) {
+      assert.equal(await shell.locator(selector).isVisible(), false);
+    }
+    assert.equal((await layout()).main.x, 64);
+    assert.equal(await shell.locator('#home-saved-count').textContent(), '50');
+    assert.equal(await shell.locator('#home-open-count').textContent(), '1');
+    assert.equal(await shell.locator('#home-platform-count').textContent(), '6');
+    const breakdown = await shell.locator('.home-platform-row').evaluateAll(rows => rows.map(row => ({
+      name: row.querySelector('.home-platform-name').textContent,
+      count: row.querySelector('meter').value,
+      total: row.querySelector('meter').max,
+    })));
+    assert.equal(breakdown.length, 7);
+    assert.ok(breakdown.every(row => row.total === 50));
+    assert.equal(breakdown.reduce((sum, row) => sum + row.count, 0), 50);
+    assert.equal(breakdown.find(row => row.name === '自定义网址').count, 17);
+    assert.equal((await state()).openTabs.length, 1);
+    const homeNative = (await identity())[0];
+    assert.equal(homeNative.visible, false);
+    assert.equal(homeNative.wc, beforeHome.wc);
+    assert.deepEqual(homeNative.bounds, beforeHome.bounds);
+    await shell.keyboard.press('Control+t');
+    assert.equal(await shell.locator('#profile-dialog').isVisible(), false);
     assert.equal(await shell.locator('#home-enter').innerText(), '立即使用');
+    await shell.screenshot({ path: path.join(output, `navigation-${scale}-home.png`) });
     await shell.locator('#home-enter').click();
     await shell.locator('#overview-view').waitFor({ state: 'visible' });
     assert.equal(await shell.locator('#profile-cards .profile-card').count(), ids.length);
+    assert.equal(await shell.locator('#profile-list').evaluate(node => node.scrollTop), beforeHomeScroll);
     await shell.locator(`[data-focus-key="tab:${ids[30]}"]`).click();
     await until(() => identity().then(v => v[0].visible), 'original native page after landing-page navigation');
-    check(`navigation-${scale}: Home and the account directory are separate, and switching preserves open tabs`, () => assert.ok(true));
+    check(`navigation-${scale}: read-only Home summarizes local accounts and preserves tabs, viewport and sidebar scroll`, () => assert.ok(true));
     await shell.locator('#sidebar-toggle').click();
     await until(() => shell.locator('.app-shell').getAttribute('class').then(c => c.includes('sidebar-collapsed')), 'collapsed');
     await until(() => identity().then(v => v[0].bounds.x === 64), 'expanded native account viewport');
     const collapsed = await layout(), collapsedNative = await identity();
+    await shell.locator('#home-navigation').click();
+    await shell.locator('#home-view').waitFor({ state: 'visible' });
+    await preview();
+    assert.equal(await shell.locator('#secondary-sidebar').isVisible(), false);
+    assert.equal(await shell.locator('#sidebar-overlay-backdrop').isVisible(), false);
+    assert.equal((await state()).uiPreferences.sidebarCollapsed, true);
+    await shell.locator('#home-enter').click();
+    await shell.locator('#overview-view').waitFor({ state: 'visible' });
+    assert.equal(await shell.locator('#sidebar-toggle').isVisible(), true);
+    assert.equal(await shell.locator('#secondary-sidebar').isVisible(), false);
     check(`navigation-${scale}: full collapse releases exactly the secondary width without recreating the account`, () => { assert.equal(collapsed.main.width - initial.main.width, 240); assert.equal(collapsedNative[0].wc, baseNative[0].wc); });
     await shell.evaluate(() => {
       window.__sidebarTransitions = [];
@@ -211,6 +247,7 @@ async function run(scale, origin) {
     assert.ok((await shell.locator('.app-shell').getAttribute('class')).includes('sidebar-collapsed'));
     assert.ok(!(await shell.locator('.app-shell').getAttribute('class')).includes('sidebar-overlay'));
     assert.equal(await shell.locator('#secondary-sidebar').isVisible(), false);
+    if (await shell.locator('#home-view').isVisible()) await environment().click();
     await preview();
     assert.equal(await shell.locator('#profile-search').inputValue(), '导航账号');
     await until(() => shell.locator('#profile-list').evaluate(n => n.scrollTop > 1000), 'restored list position');
@@ -224,6 +261,7 @@ async function run(scale, origin) {
     assert.ok(Math.abs(finalPreferences.environmentScroll - lastScroll) <= 1);
     shell = await launch();
     assert.equal(await shell.locator('#secondary-sidebar').isVisible(), false);
+    if (await shell.locator('#home-view').isVisible()) await environment().click();
     await preview();
     await until(() => shell.locator('#profile-list').evaluate(n => n.scrollTop > 1000), 'last immediate scroll checkpoint');
     check(`navigation-${scale}: immediate exit after a final scroll checkpoints the current UI without preserving a temporary cover`, () => assert.ok(true));

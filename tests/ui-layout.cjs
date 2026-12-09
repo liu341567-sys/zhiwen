@@ -210,6 +210,11 @@ async function runScale(scale, origin) {
       assert.equal(brand.naturalHeight, 1313);
       assert.ok(Math.abs(brand.width / brand.height - brand.naturalWidth / brand.naturalHeight) < .03);
     });
+    await shell.locator('#home-view').waitFor({ state: 'visible' });
+    assert.equal(await shell.locator('#home-platform-count').textContent(), '0');
+    assert.deepEqual(await shell.locator('.home-platform-name').allTextContents(), ['自定义网址', '未识别平台']);
+    await shell.locator('#home-enter').click();
+    await shell.locator('#overview-view').waitFor({ state: 'visible' });
     await verifyLegacyPlatforms({ shell, state, check, prefix, eventually, directory, legacy });
     await screenshot('overview');
 

@@ -10,14 +10,14 @@
     <script src="./app.js" defer></script>
   </head>
   <body class="navigation-loading">
-    <div class="app-shell">
+    <div class="app-shell home-active">
       <nav class="global-navigation" aria-label="主导航">
         <img class="rail-logo" src="../assets/qiye-vertical.png" alt="栖页" draggable="false" />
         <button id="home-navigation" class="rail-button active" type="button" aria-current="page" aria-controls="home-view" title="首页"><span data-icon="home"></span><span>首页</span></button>
         <button id="environment-navigation" class="rail-button" type="button" aria-label="账号环境管理" title="账号环境管理；收起后右键可临时查看环境列表" aria-controls="overview-view secondary-sidebar" aria-expanded="true"><span data-icon="layers"></span><span>环境</span></button>
-        <button id="sidebar-toggle" class="rail-button rail-layout-button" type="button" aria-label="收起侧栏" title="收起侧栏" aria-controls="secondary-sidebar" aria-expanded="true"><span data-icon="arrow-left"></span><span>收起</span></button>
+        <button id="sidebar-toggle" class="rail-button rail-layout-button" type="button" hidden aria-label="收起侧栏" title="收起侧栏" aria-controls="secondary-sidebar" aria-expanded="true"><span data-icon="arrow-left"></span><span>收起</span></button>
       </nav>
-      <aside id="secondary-sidebar" class="sidebar" aria-label="账号环境侧栏">
+      <aside id="secondary-sidebar" class="sidebar" aria-label="账号环境侧栏" hidden>
         <header class="secondary-heading"><h2 id="secondary-title">账号环境管理</h2><button id="sidebar-overlay-close" class="icon-button" type="button" aria-label="关闭临时侧栏" hidden><span data-icon="x"></span></button></header>
         <div id="environment-sidebar-content" class="environment-sidebar-content">
         <button id="sidebar-create" class="button button-primary sidebar-create" type="button"><span data-icon="plus"></span>新建独立环境<span class="shortcut">Ctrl+T</span></button>
@@ -37,7 +37,7 @@
 
       <main class="main-panel">
         <button id="sidebar-overlay-backdrop" class="sidebar-overlay-backdrop" type="button" aria-label="关闭临时侧栏" hidden></button>
-        <div class="tab-bar" aria-label="已打开环境">
+        <div id="tab-bar" class="tab-bar" aria-label="已打开环境" hidden>
           <div id="tab-list" class="tab-list" role="tablist" aria-label="环境标签页"></div>
           <button id="tab-create" class="icon-button new-tab-button" type="button" title="新建独立环境 (Ctrl / ⌘ + T)" aria-label="新建独立环境"><span data-icon="plus"></span></button>
           <span class="tab-bar-label"><span data-icon="layers"></span>独立环境</span>
@@ -57,26 +57,47 @@
           <button id="login-diagnostics-button" class="text-button login-diagnostics-button" type="button" disabled><span data-icon="info"></span>登录诊断</button>
           <button id="active-settings" class="icon-button" type="button" title="编辑当前环境" aria-label="编辑当前环境" disabled><span data-icon="sliders"></span></button>
         </div>
-        <section id="home-view" class="overview-view" aria-label="首页">
-          <div class="welcome-panel">
-            <div class="welcome-copy">
-              <span class="eyebrow">一个环境，一个账号</span>
-              <h1>每个账号，<br />都有自己的空间。</h1>
-              <p>独立登录，安心切换。把不同账号放进各自的环境，<br class="wide-only" />下次打开，继续上次的工作。</p>
-              <button id="home-enter" class="button button-primary" type="button">立即使用<span data-icon="arrow-right"></span></button>
+        <section id="home-view" class="overview-view home-view" aria-label="首页">
+          <div class="home-content">
+            <div class="welcome-panel">
+              <div class="welcome-copy">
+                <span class="eyebrow">栖页 · 多账号浏览器</span>
+                <h1>每个账号，<br />都有自己的空间。</h1>
+                <p>为每个账号保留独立的浏览环境。切换账号时，继续使用各自的登录状态和浏览数据。</p>
+                <button id="home-enter" class="button button-primary" type="button">立即使用<span data-icon="arrow-right"></span></button>
+              </div>
+              <div class="welcome-art" aria-hidden="true">
+                <div class="art-orbit orbit-one"></div><div class="art-orbit orbit-two"></div>
+                <div class="art-leaf leaf-one"></div><div class="art-leaf leaf-two"></div>
+                <div class="art-window window-back"><div class="art-window-bar"><i></i><i></i><i></i></div><div class="art-avatar"><span data-icon="user"></span></div><div class="art-line"></div><div class="art-line short"></div><div class="art-tag"><span data-icon="lock"></span></div></div>
+                <div class="art-window window-front"><div class="art-window-bar"><i></i><i></i><i></i></div><div class="art-avatar"><span data-icon="user"></span></div><div class="art-line"></div><div class="art-line short"></div><div class="art-tag"><span data-icon="lock"></span></div></div>
+                <span class="art-spark spark-one">+</span><span class="art-spark spark-two">+</span>
+              </div>
             </div>
-            <div class="welcome-art" aria-hidden="true">
-              <div class="art-orbit orbit-one"></div><div class="art-orbit orbit-two"></div>
-              <div class="art-leaf leaf-one"></div><div class="art-leaf leaf-two"></div>
-              <div class="art-window window-back"><div class="art-window-bar"><i></i><i></i><i></i></div><div class="art-avatar" data-color="blue"><span data-icon="user"></span></div><div class="art-line"></div><div class="art-line short"></div><div class="art-tag"><span data-icon="lock"></span></div></div>
-              <div class="art-window window-front"><div class="art-window-bar"><i></i><i></i><i></i></div><div class="art-avatar" data-color="blue"><span data-icon="user"></span></div><div class="art-line"></div><div class="art-line short"></div><div class="art-tag"><span data-icon="lock"></span></div></div>
-              <span class="art-spark spark-one">+</span><span class="art-spark spark-two">+</span><div class="art-isolation"><span data-icon="shield-check"></span>彼此独立 · 自动保存</div>
-            </div>
-          </div>
-          <div class="feature-strip">
-            <div><span class="feature-icon" data-icon="shield-check"></span><div><strong>登录互不影响</strong><span>Cookie、缓存与本地存储隔离</span></div></div>
-            <div><span class="feature-icon" data-icon="folder"></span><div><strong>环境持续保留</strong><span>关闭后可再次打开使用</span></div></div>
-            <div><span class="feature-icon" data-icon="layers"></span><div><strong>多个环境同时打开</strong><span>用名称与备注区分账号</span></div></div>
+            <section class="home-overview" aria-labelledby="home-overview-title">
+              <h2 id="home-overview-title">本机环境总览</h2>
+              <dl class="home-metrics">
+                <div class="home-metric"><dt>已保存环境<span class="home-metric-icon" data-icon="folder" aria-hidden="true"></span></dt><dd id="home-saved-count">0</dd></div>
+                <div class="home-metric"><dt>已打开环境<span class="home-metric-icon" data-icon="layers" aria-hidden="true"></span></dt><dd id="home-open-count">0</dd></div>
+                <div class="home-metric"><dt>已绑定平台<span class="home-metric-icon" data-icon="grid" aria-hidden="true"></span></dt><dd id="home-platform-count">0</dd></div>
+              </dl>
+              <div class="home-panels">
+                <section class="home-panel" aria-labelledby="home-platforms-title">
+                  <h3 id="home-platforms-title">平台分布</h3>
+                  <p class="home-panel-caption">按已保存的环境统计</p>
+                  <ul id="home-platforms" class="home-platforms" hidden></ul>
+                  <p id="home-platforms-empty" class="home-platforms-empty">新建环境并选择预设平台后，这里会显示平台分布。</p>
+                </section>
+                <section class="home-panel" aria-labelledby="home-features-title">
+                  <h3 id="home-features-title">环境如何工作</h3>
+                  <ul class="home-features">
+                    <li><span class="feature-icon" data-icon="shield-check" aria-hidden="true"></span><div><strong>会话隔离</strong><p>各环境的 Cookie、缓存和网站存储独立保存。</p></div></li>
+                    <li><span class="feature-icon" data-icon="lock" aria-hidden="true"></span><div><strong>本机存储</strong><p>环境保存在这台电脑，关闭标签后可以重新打开。</p></div></li>
+                    <li><span class="feature-icon" data-icon="layers" aria-hidden="true"></span><div><strong>账号并行</strong><p>多个环境可以同时打开，通过标签切换账号。</p></div></li>
+                  </ul>
+                </section>
+              </div>
+            </section>
           </div>
         </section>
         <section id="overview-view" class="overview-view" aria-labelledby="environment-page-title" hidden>

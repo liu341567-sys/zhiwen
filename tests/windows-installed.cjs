@@ -354,6 +354,16 @@ async function main() {
     assert.equal(brand.webdriver, false, 'This installed smoke test must not load Playwright Electron automation switches');
     assert.match(brand.source, /\/assets\/qiye-vertical\.png$/);
     assert.equal(await shell.locator('#environment-sidebar-content .brand, .brand-logo, #sidebar-collapse, #sidebar-expand, #settings-sidebar-toggle').count(), 0);
+    await shell.locator('#home-view').waitFor({ state: 'visible' });
+    assert.equal(await shell.locator('#secondary-sidebar').isVisible(), false);
+    assert.equal(await shell.locator('#tab-bar').isVisible(), false);
+    assert.equal(await shell.locator('#home-saved-count').textContent(), '1');
+    assert.equal(await shell.locator('#home-open-count').textContent(), '0');
+    assert.equal(await shell.locator('#home-platform-count').textContent(), '1');
+    assert.deepEqual(await shell.locator('.home-platform-name').allTextContents(), [preset.displayName]);
+    await shell.screenshot({ path: path.join(outputDirectory, 'installed-home.png') });
+    await shell.locator('#home-enter').click();
+    await shell.locator('#overview-view').waitFor({ state: 'visible' });
     assert.equal(await shell.locator('#secondary-title').textContent(), '账号环境管理');
     const fixedToggle = await shell.locator('#sidebar-toggle').boundingBox();
     const platformImages = await assertLocalPlatformImages(shell);
@@ -383,6 +393,10 @@ async function main() {
     assert.equal((await shell.evaluate(() => browserAPI.getState())).activeId, id);
     await shell.locator('#home-navigation').click();
     await shell.locator('#home-view').waitFor({ state: 'visible' });
+    assert.equal(await shell.locator('#secondary-sidebar').isVisible(), false);
+    assert.equal(await shell.locator('#tab-bar').isVisible(), false);
+    assert.equal(await shell.locator('#home-saved-count').textContent(), '2');
+    assert.equal(await shell.locator('#home-open-count').textContent(), '1');
     await shell.locator('#home-enter').click();
     await shell.locator('#overview-view').waitFor({ state: 'visible' });
     assert.equal(await shell.locator('#profile-cards .profile-card').count(), 2);

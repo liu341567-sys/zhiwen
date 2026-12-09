@@ -5,10 +5,13 @@ window.createNavigationController = ({ api, icon, changed, beforeChange, blocked
   const shell = document.querySelector('.app-shell');
   const environmentButton = $('environment-navigation');
   const toggleButton = $('sidebar-toggle');
+  const sidebar = $('secondary-sidebar');
   const profileList = $('profile-list');
   const profileSearch = $('profile-search');
   const overview = $('overview-view');
   let preferences;
+  let home = true;
+  let openingOverlay;
   let overlay = false;
   let busy = false;
   let compact = innerWidth < 640;
@@ -17,7 +20,7 @@ window.createNavigationController = ({ api, icon, changed, beforeChange, blocked
   let restoringEnvironment = false;
   let compactTimer;
   const collapsed = () => compact || preferences?.sidebarCollapsed === true;
-  const environmentVisible = () => !collapsed() || overlay;
+  const environmentVisible = () => !home && (!collapsed() || overlay);
 
   function collect() {
     if (!preferences) return;
@@ -46,8 +49,11 @@ window.createNavigationController = ({ api, icon, changed, beforeChange, blocked
   function render() {
     const savedEnvironmentScroll = preferences.environmentScroll;
     restoringEnvironment = true;
+    shell.classList.toggle('home-active', home);
     shell.classList.toggle('sidebar-collapsed', collapsed());
-    shell.classList.toggle('sidebar-overlay', overlay);
+    shell.classList.toggle('sidebar-overlay', !home && overlay);
+    sidebar.hidden = home;
+    toggleButton.hidden = home;
     const expanded = environmentVisible();
     const toggleLabel = expanded ? '收起侧栏' : '展开侧栏';
     toggleButton.title = compact && !expanded ? `${toggleLabel}（窗口较窄，临时显示）` : toggleLabel;
@@ -60,8 +66,8 @@ window.createNavigationController = ({ api, icon, changed, beforeChange, blocked
       label.textContent = expanded ? '收起' : '展开';
       toggleButton.replaceChildren(icon(expanded ? 'arrow-left' : 'arrow-right'), label);
     }
-    $('sidebar-overlay-close').hidden = !overlay;
-    $('sidebar-overlay-backdrop').hidden = !overlay;
+    $('sidebar-overlay-close').hidden = home || !overlay;
+    $('sidebar-overlay-backdrop').hidden = home || !overlay;
     // Restore both before paint and after the first account rows have been created.
     if (expanded) profileList.scrollTop = savedEnvironmentScroll;
     cancelAnimationFrame(restoreFrame);
@@ -86,16 +92,19 @@ window.createNavigationController = ({ api, icon, changed, beforeChange, blocked
   }
 
   async function showOverlay() {
-    if (overlay || !collapsed()) return;
+    if (home || overlay || !collapsed()) return;
     beforeChange();
-    const result = await api.setNavigationOverlay(true);
-    if (result.frame) {
-      $('navigation-page-frame').src = result.frame;
-      $('navigation-page-frame').hidden = false;
-    }
-    overlay = true;
-    render();
-    $('sidebar-overlay-close').focus({ preventScroll: true });
+    openingOverlay = api.setNavigationOverlay(true);
+    try {
+      const result = await openingOverlay;
+      if (result.frame) {
+        $('navigation-page-frame').src = result.frame;
+        $('navigation-page-frame').hidden = false;
+      }
+      overlay = true;
+      render();
+      $('sidebar-overlay-close').focus({ preventScroll: true });
+    } finally { openingOverlay = undefined; }
   }
 
   async function toggle() {
@@ -172,10 +181,14 @@ window.createNavigationController = ({ api, icon, changed, beforeChange, blocked
   window.addEventListener('pagehide', () => { collect(); save().catch(() => {}); });
 
   return {
-    initialize(snapshot) {
-      if (preferences || !snapshot.uiPreferences) return;
-      preferences = snapshot.uiPreferences;
-      profileSearch.value = preferences.environmentSearch;
+    applyLayout(snapshot, showingHome) {
+      if (preferences && home === showingHome) return;
+      if (!preferences) {
+        if (!snapshot.uiPreferences) return;
+        preferences = snapshot.uiPreferences;
+        profileSearch.value = preferences.environmentSearch;
+      } else collect();
+      home = showingHome;
       render();
       document.body.classList.remove('navigation-loading');
     },
@@ -189,6 +202,7 @@ window.createNavigationController = ({ api, icon, changed, beforeChange, blocked
     },
     async environmentAction() {
       collect();
+      if (openingOverlay) await openingOverlay.catch(() => {});
       await closeOverlay();
     },
   };

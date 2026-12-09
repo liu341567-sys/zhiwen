@@ -48,6 +48,7 @@
   const profileRows = new Map();
   let previousProfileQuery = null;
   let cardsFingerprint = null;
+  let homeFingerprint = null;
   let platformChoicesBuilt = false;
   let selectedPlatformId = null;
   let customUrlDraft = '';
@@ -123,6 +124,7 @@
   function findProfile(id) { return state.profiles.find((profile) => profile.id === id); }
   function isOpen(id) { return state.openTabs.some((tab) => tab.id === id); }
   function activeTab() { return state.openTabs.find((tab) => tab.id === state.activeId); }
+  function showingHome() { return !state.activeId && state.landingPage === 'home'; }
   function dialogIsOpen() { return !!document.querySelector('dialog[open]') || modalOpening; }
   function initials(name) { return Array.from(String(name || '环境').trim())[0] || '环'; }
   function findPlatform(id) { return Array.isArray(state.platformPresets) ? state.platformPresets.find((preset) => preset.id === id) : undefined; }
@@ -218,7 +220,7 @@
   function applyState(next) {
     if (!next || !Array.isArray(next.profiles) || !Array.isArray(next.openTabs)) return;
     state = next;
-    navigation.initialize(next);
+    navigation.applyLayout(next, showingHome());
     buildPlatformChoices();
     render();
   }
@@ -237,9 +239,10 @@
   }
 
   function toastBounds() {
-    const chrome = document.querySelector(activeTab() ? '.navigation-toolbar' : '.tab-bar').getBoundingClientRect();
     const main = document.querySelector('.main-panel').getBoundingClientRect();
-    return { x: Math.round(main.left), y: Math.round(chrome.bottom), width: Math.round(main.width) };
+    const chrome = activeTab() ? document.querySelector('.navigation-toolbar') : $('tab-bar');
+    const top = chrome.hidden ? main.top : chrome.getBoundingClientRect().bottom;
+    return { x: Math.round(main.left), y: Math.round(top), width: Math.round(main.width) };
   }
 
   function notify(message, type = 'success') {
@@ -549,10 +552,57 @@
     $('tab-list').replaceChildren(...tabs);
   }
 
+  function renderHomeOverview() {
+    if (!showingHome()) return;
+    const total = state.profiles.length;
+    const opened = state.openTabs.length;
+    const counts = new Map();
+    for (const { platformId } of state.profiles) {
+      const key = platformId ?? null;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    const platforms = state.platformPresets.filter(preset => counts.has(preset.id));
+    const bound = platforms.reduce((sum, preset) => sum + counts.get(preset.id), 0);
+    const rows = platforms.map(preset => ({ name: preset.displayName, image: preset.iconResource, count: counts.get(preset.id) }));
+    const custom = counts.get(null) ?? 0;
+    const unknown = total - bound - custom;
+    if (custom) rows.push({ name: '自定义网址', count: custom });
+    if (unknown) rows.push({ name: '未识别平台', count: unknown });
+    rows.sort((a, b) => b.count - a.count);
+    const fingerprint = JSON.stringify([total, opened, platforms.length, rows]);
+    if (fingerprint === homeFingerprint) return;
+    homeFingerprint = fingerprint;
+    $('home-saved-count').textContent = String(total);
+    $('home-open-count').textContent = String(opened);
+    $('home-platform-count').textContent = String(platforms.length);
+    const list = $('home-platforms');
+    list.replaceChildren(...rows.map(({ name, image, count }) => {
+      const row = element('li', 'home-platform-row');
+      const brand = element('span', 'home-platform-icon');
+      brand.setAttribute('aria-hidden', 'true');
+      if (image) {
+        const logo = element('img');
+        logo.alt = '';
+        logo.addEventListener('error', () => brand.replaceChildren(icon('globe')), { once: true });
+        logo.src = image;
+        brand.append(logo);
+      } else brand.append(icon('globe'));
+      const meter = element('meter');
+      meter.max = total;
+      meter.value = count;
+      meter.setAttribute('aria-hidden', 'true');
+      row.append(brand, element('span', 'home-platform-name', name), meter, element('span', 'home-platform-value', `${count} 个`));
+      return row;
+    }));
+    list.hidden = rows.length === 0;
+    $('home-platforms-empty').hidden = rows.length !== 0;
+  }
+
   function renderNavigation() {
     const tab = activeTab();
-    const home = !tab && state.landingPage === 'home';
+    const home = showingHome();
     $('home-view').hidden = !home;
+    $('tab-bar').hidden = home;
     const directory = $('overview-view');
     const revealDirectory = directory.hidden && !home && !tab;
     directory.hidden = home || Boolean(tab);
@@ -590,6 +640,7 @@
     renderProfiles();
     renderTabs();
     renderNavigation();
+    renderHomeOverview();
     $('persistence-warning').hidden = !state.persistenceWarning;
     $('persistence-warning').textContent = state.persistenceWarning || '';
     $('data-path-detail').textContent = state.dataPath || '尚未取得保存位置';
@@ -608,8 +659,8 @@
       const rect = $('browser-viewport').getBoundingClientRect();
       const browsing = Boolean(activeTab());
       const bounds = { x: Math.round(rect.x), y: Math.round(rect.y), width: browsing ? Math.round(rect.width) : 0, height: browsing ? Math.round(rect.height) : 0 };
-      if (!browsing) {
-        const available = $(state.landingPage === 'home' ? 'home-view' : 'overview-view').getBoundingClientRect();
+      if (!browsing && !showingHome()) {
+        const available = $('overview-view').getBoundingClientRect();
         bounds.backing = { x: Math.round(available.x), y: Math.round(available.y), width: Math.round(available.width), height: Math.round(available.height) };
       }
       const key = JSON.stringify(bounds);
@@ -899,7 +950,11 @@
   $('custom-platform').addEventListener('change', () => { if ($('custom-platform').checked) choosePlatform(null); });
   $('profile-url').addEventListener('input', () => { if (selectedPlatformId === null) customUrlDraft = $('profile-url').value; });
   $('home-navigation').addEventListener('click', () => action('showOverview', 'home'));
-  for (const id of ['home-enter', 'environment-navigation', 'error-overview']) {
+  $('home-enter').addEventListener('click', async () => {
+    await action('showOverview', 'environment');
+    if (!showingHome()) $('environment-navigation').focus({ preventScroll: true });
+  });
+  for (const id of ['environment-navigation', 'error-overview']) {
     $(id).addEventListener('click', () => action('showOverview', 'environment'));
   }
   $('profile-search').addEventListener('input', () => { finishProfileDrag(); renderProfiles(); });
@@ -951,7 +1006,7 @@
   }
 
   function handleShortcut(key) {
-    if (dialogIsOpen()) return;
+    if (dialogIsOpen() || showingHome()) return;
     if (key === 't') openProfileDialog();
     else if (key === 'l' && activeTab()) { $('address-input').focus(); $('address-input').select(); }
     else if (key === 'w' && activeTab()) action('closeProfile', state.activeId);
