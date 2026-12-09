@@ -204,7 +204,7 @@ async function runScale(scale, origin) {
     await eventually(() => brandImage.evaluate(node => node.complete && node.naturalWidth > 0), 'current navigation logo loaded');
     const brand = await brandImage.evaluate(node => {
       const rect = node.getBoundingClientRect();
-      return { wide: innerWidth >= 1200, naturalWidth: node.naturalWidth, naturalHeight: node.naturalHeight, width: rect.width, height: rect.height };
+      return { wide: innerWidth >= 820, naturalWidth: node.naturalWidth, naturalHeight: node.naturalHeight, width: rect.width, height: rect.height };
     });
     check(prefix('navigation logo loads at its original aspect ratio'), () => {
       assert.equal(brand.naturalWidth, brand.wide ? 512 : 998);
@@ -281,11 +281,11 @@ async function runScale(scale, origin) {
       const rail = await shell.evaluate(() => {
         const navigation = document.querySelector('.global-navigation');
         const button = document.getElementById('environment-navigation');
-        return { width: navigation.offsetWidth, direction: getComputedStyle(button).flexDirection, wide: innerWidth >= 1200 };
+        return { width: navigation.offsetWidth, direction: getComputedStyle(button).flexDirection };
       });
-      check(prefix('main navigation changes to labeled horizontal rows at desktop width'), () => {
-        assert.equal(rail.width, rail.wide ? 226 : 64);
-        assert.equal(rail.direction, rail.wide ? 'row' : 'column');
+      check(prefix('the environment keeps the main navigation compact through window resizes'), () => {
+        assert.equal(rail.width, 64);
+        assert.equal(rail.direction, 'column');
       });
       console.log(JSON.stringify({ scale, case: target.label, requested: { width: target.width, height: target.height }, actual: { width, height }, monitorClamped: width !== target.width || height !== target.height }));
       await shell.locator(key('tab', ids[0])).click();
@@ -350,11 +350,16 @@ async function runScale(scale, origin) {
       await shell.locator('#login-diagnostics-button').click();
       await checkDialog('diagnostics-dialog', ['diagnostics-start', 'diagnostics-close', 'diagnostics-dialog-close'], 'diagnostics-dialog');
       await closeDialog('diagnostics-close');
+      await shell.locator('#settings-navigation').click();
+      await shell.locator('#settings-view').waitFor({ state: 'visible' });
       await shell.locator('#data-path-button').click();
       await clickable('#data-path-button');
       const dataPath = await shell.locator('#data-path-detail').textContent();
       check(prefix('saved-data location is reachable and points to the disposable profile directory'), () => assert.ok(dataPath.includes(directory)));
       await shell.locator('#data-path-button').click();
+      await shell.locator('#environment-navigation').click();
+      await shell.locator('#overview-view').waitFor({ state: 'visible' });
+      await shell.locator(key('tab', ids[1])).click();
       await nativeBoundsMatch();
     }
 

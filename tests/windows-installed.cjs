@@ -347,7 +347,7 @@ async function main() {
       await image.decode();
       const rect = image.getBoundingClientRect();
       return { width: image.naturalWidth, height: image.naturalHeight, displayWidth: rect.width, displayHeight: rect.height,
-        clipped: rect.right > innerWidth || rect.bottom > innerHeight, webdriver: navigator.webdriver, source: image.currentSrc, wide: innerWidth >= 1200 };
+        clipped: rect.right > innerWidth || rect.bottom > innerHeight, webdriver: navigator.webdriver, source: image.currentSrc, wide: innerWidth >= 820 };
     });
     const logo = brand.wide ? emblem : wordmark;
     const expectedBrand = { width: logo.readUInt32BE(16), height: logo.readUInt32BE(20) };
@@ -368,7 +368,6 @@ async function main() {
     await shell.locator('#home-enter').click();
     await shell.locator('#overview-view').waitFor({ state: 'visible' });
     assert.equal(await shell.locator('#secondary-title').textContent(), '账号环境管理');
-    const fixedToggle = await shell.locator('#sidebar-toggle').boundingBox();
     const platformImages = await assertLocalPlatformImages(shell);
     await assertPlatformAvatar(shell, platformProfile.id, preset);
     await assertLaunchLocked(shell, platformProfile.id);
@@ -385,12 +384,8 @@ async function main() {
     });
     const creationLayout = await assertInstalledCreationLayout(shell, accountPage, outputDirectory);
     const nativeToken = await accountPage.evaluate(() => window.__navigationToken = crypto.randomUUID());
-    const initialNavigationLayout = await shell.evaluate(() => {
-      const r = document.querySelector('.main-panel').getBoundingClientRect();
-      return { x: r.x, width: r.width };
-    });
     assert.deepEqual(await shell.locator('.global-navigation button').evaluateAll(buttons => buttons.map(button => button.id)),
-      ['home-navigation', 'environment-navigation', 'sidebar-toggle']);
+      ['home-navigation', 'environment-navigation', 'settings-navigation', 'rail-toggle']);
     assert.equal(fs.existsSync(path.join(path.dirname(executable), 'resources', 'media')), false);
 
     assert.equal((await shell.evaluate(() => browserAPI.getState())).activeId, id);
@@ -405,33 +400,32 @@ async function main() {
     assert.equal(await shell.locator('#profile-cards .profile-card').count(), 2);
     await shell.locator(`[data-focus-key="tab:${id}"]`).click();
     await shell.locator('#browser-view').waitFor({ state: 'visible' });
-    await shell.locator('#sidebar-toggle').click();
-    await shell.waitForFunction(() => document.querySelector('.app-shell').classList.contains('sidebar-collapsed'));
-    const collapsedNavigationLayout = await shell.evaluate(() => {
-      const r = document.querySelector('.main-panel').getBoundingClientRect();
-      return { x: r.x, width: r.width };
-    });
-    assert.equal(collapsedNavigationLayout.x, 64);
-    assert.equal(collapsedNavigationLayout.width - initialNavigationLayout.width, 240);
-    assert.deepEqual(await shell.locator('#sidebar-toggle').boundingBox(), fixedToggle);
+    const railWidth = width => shell.waitForFunction(width => document.querySelector('.global-navigation').offsetWidth === width, width);
+    await railWidth(64);
+    assert.equal(await shell.locator('#secondary-sidebar').isVisible(), true);
+    const toggle = shell.locator('#rail-toggle');
+    if (await toggle.isVisible()) {
+      await toggle.click();
+      await railWidth(226);
+      assert.equal(await shell.locator('#secondary-sidebar').isVisible(), true);
+      await toggle.click();
+      await railWidth(64);
+    }
+    const settings = shell.locator('#settings-navigation');
+    await settings.click();
+    await shell.locator('#settings-view').waitFor({ state: 'visible' });
     assert.equal(await shell.locator('#secondary-sidebar').isVisible(), false);
+    await shell.locator('#data-path-button').click();
+    assert.ok((await shell.locator('#data-path-detail').textContent()).includes(dataDirectory));
+    await shell.screenshot({ path: path.join(outputDirectory, 'installed-settings.png') });
     await shell.locator('#environment-navigation').click();
     await shell.locator('#overview-view').waitFor({ state: 'visible' });
-    assert.equal(await shell.locator('#secondary-sidebar').isVisible(), false);
+    await railWidth(64);
+    assert.equal(await shell.locator('#secondary-sidebar').isVisible(), true);
     await shell.locator(`[data-focus-key="tab:${id}"]`).click();
     await shell.locator('#browser-view').waitFor({ state: 'visible' });
-    await shell.locator('#environment-navigation').click({ button: 'right' });
-    await shell.waitForFunction(() => document.querySelector('.app-shell').classList.contains('sidebar-overlay'));
-    assert.deepEqual(await shell.evaluate(() => {
-      const r = document.querySelector('.main-panel').getBoundingClientRect(); return { x: r.x, width: r.width };
-    }), collapsedNavigationLayout);
-    assert.equal(await shell.locator('#navigation-page-frame').isVisible(), true);
-    assert.deepEqual(await shell.locator('#sidebar-toggle').boundingBox(), fixedToggle);
-    await shell.locator('#sidebar-overlay-close').click();
-    await shell.locator('#sidebar-toggle').click();
-    assert.deepEqual(await shell.locator('#sidebar-toggle').boundingBox(), fixedToggle);
     assert.equal(await accountPage.evaluate(() => window.__navigationToken), nativeToken,
-      'Installed navigation and cover mode cannot reload the account');
+      'Installed navigation and Settings cannot reload the account');
     assertAccount(await accountState(accountPage));
 
     await shell.evaluate(() => {
@@ -439,7 +433,7 @@ async function main() {
         row, avatar: row.querySelector('.profile-icon'), image: row.querySelector('img') }));
       const list = document.getElementById('profile-list');
       window.__installedToastLayout = { height: list.clientHeight, top: list.getBoundingClientRect().top,
-        bottom: document.querySelector('.sidebar-bottom').getBoundingClientRect().top };
+        bottom: list.getBoundingClientRect().bottom };
       return window.browserAPI.showToast({ message: '独立环境创建成功', type: 'success', bounds: {
         x: document.querySelector('.sidebar').getBoundingClientRect().right,
         y: document.querySelector('.navigation-toolbar').getBoundingClientRect().bottom, width: innerWidth } });
@@ -452,7 +446,7 @@ async function main() {
     assert.equal(await shell.evaluate(() => {
       const list = document.getElementById('profile-list'), old = window.__installedToastLayout;
       return list.clientHeight === old.height && list.getBoundingClientRect().top === old.top &&
-        document.querySelector('.sidebar-bottom').getBoundingClientRect().top === old.bottom;
+        list.getBoundingClientRect().bottom === old.bottom;
     }), true, 'Installed toast cannot occupy sidebar layout space');
 
     const edited = await shell.evaluate(id => window.browserAPI.updateProfile(id, { name: '安装检查 · 已编辑', notes: 'Saved local note' }), id);
@@ -495,8 +489,8 @@ async function main() {
     assert.equal(popupIdentity.manager, 'undefined');
     assert.deepEqual(await shell.evaluate(() => window.browserAPI.getState().then(state => state.openTabs.map(tab => tab.id))), [id]);
     await Promise.all([popup.waitForEvent('close'), shell.locator('#temporary-page-button').click()]);
-    await shell.locator('#sidebar-toggle').click();
-    assert.equal(await shell.locator('#secondary-sidebar').isVisible(), false);
+    await settings.click();
+    await shell.locator('#settings-view').waitFor({ state: 'visible' });
     await closeNormally(instance);
     instance = null;
 
@@ -511,14 +505,11 @@ async function main() {
     assert.equal(manifest.profiles[1].startUrl, preset.launchUrl);
     instance = await launch(executable, dataDirectory);
     const restored = await instance.shell.evaluate(() => window.browserAPI.getState());
-    assert.equal(restored.uiPreferences.sidebarCollapsed, true);
-    assert.equal(await instance.shell.locator('#secondary-sidebar').isVisible(), false);
+    assert.equal(Object.hasOwn(restored.uiPreferences, 'sidebarCollapsed'), false);
     await instance.shell.locator('#environment-navigation').click();
     await instance.shell.locator('#overview-view').waitFor({ state: 'visible' });
-    assert.equal(await instance.shell.locator('#secondary-sidebar').isVisible(), false);
+    assert.equal(await instance.shell.locator('#secondary-sidebar').isVisible(), true);
     await instance.shell.locator(`[data-focus-key="tab:${id}"]`).click();
-    await instance.shell.locator('#sidebar-toggle').click();
-    await instance.shell.locator('#secondary-sidebar').waitFor({ state: 'visible' });
     assert.equal(restored.profiles.length, 2);
     assert.deepEqual(restored.profiles.map(profile => profile.id), [id, platformProfile.id]);
     assert.equal(restored.profiles[0].startUrl, fixtureUrl);
@@ -543,11 +534,11 @@ async function main() {
       localPlatformImageCount: platformImages.length, platformAssociationAndIconRestored: true,
       profileOrderRestored: true, launchConfigurationLocked: true,
       fixedCreationHeaderAndFooter: true, creationLayout,
-      environmentNavigationAndTemporaryCover: true, environmentOnlyPackage: true,
-      fixedSingleCollapseControl: true, collapsedSidebarRestoredAfterRestart: true, originalVerticalLogo: true,
+      adaptiveNavigationAndStorageSettings: true, environmentOnlyPackage: true,
+      fixedAccountSidebar: true, originalNavigationBrand: true,
       stableSidebarRowsAndImages: true, floatingToastWithoutSidebarLayoutChanges: true,
     }, null, 2));
-    console.log('Installed Windows native launch, original brand ratio, fixed creation header/footer, stable sidebar icons and floating toast, environment navigation and temporary cover, account persistence, popup session inheritance and normal WM_CLOSE shutdown passed.');
+    console.log('Installed Windows native launch, original brand ratio, fixed creation header/footer, stable sidebar icons and floating toast, environment navigation and storage Settings, account persistence, popup session inheritance and normal WM_CLOSE shutdown passed.');
   } finally {
     await cleanupFailedInstance(instance);
     server.closeAllConnections();

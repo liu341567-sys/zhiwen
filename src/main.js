@@ -49,7 +49,6 @@ let toastBounds = { x: 264, y: 116, width: 900 };
 let toastFadeTimer;
 let toastHideTimer;
 let uiPreferences;
-let navigationOverlay = false;
 let windowSizeTimer;
 const diagnostics = new LoginDiagnostics();
 let diagnosticGeneration = 0;
@@ -153,7 +152,7 @@ function updateViews() {
   const selectedPage = popupPages?.active(activeId, views.get(activeId)) || views.get(activeId);
   for (const [id, entry] of pages) {
     entry.view.setBounds(renderBounds);
-    entry.view.setVisible(entry === selectedPage && id === activeId && !navigationOverlay && !overlayVisible && !entry.error && safeBounds.width > 0 && safeBounds.height > 0);
+    entry.view.setVisible(entry === selectedPage && id === activeId && !overlayVisible && !entry.error && safeBounds.width > 0 && safeBounds.height > 0);
   }
   updateToastView();
 }
@@ -433,24 +432,6 @@ function registerIPC() {
     managerRequest(event);
     return uiPreferences.update(next);
   });
-  ipcMain.handle('browser:navigation-overlay', async (event, visible) => {
-    managerRequest(event);
-    if (typeof visible !== 'boolean') throw new Error('无效的临时侧栏状态');
-    let frame = null;
-    const activeId = store.getState().activeId;
-    const view = popupPages?.active(activeId, views.get(activeId))?.view;
-    if (visible && !navigationOverlay && view?.getVisible()) {
-      try {
-        // A native webpage covers HTML overlays. Keep its instance and full
-        // viewport, displaying an in-memory frame while the sidebar is over it.
-        // This image never leaves the manager or gets written to disk.
-        frame = (await view.webContents.capturePage()).toDataURL();
-      } catch { /* Navigation can complete while the frame is being captured. */ }
-    }
-    navigationOverlay = visible;
-    updateViews();
-    return { frame };
-  });
   ipcMain.handle('browser:toast', (event, next) => {
     if (quitting || !mainWindow || event.sender !== mainWindow.webContents ||
         event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error('此页面无权显示提示');
@@ -532,7 +513,8 @@ function registerIPC() {
       result = await execute();
     }
     updateViews();
-    emitState();
+    // Rail animation updates native bounds every frame. Layout changes leave the session snapshot intact.
+    if (name !== 'bounds') emitState();
     return result === undefined ? snapshot() : result;
   });
   handle('state', () => snapshot());
@@ -573,7 +555,7 @@ function registerIPC() {
     store.remove(id);
   });
   handle('overview', (page = 'environment') => {
-    if (page !== 'home' && page !== 'environment') throw new Error('无效的导航页面');
+    if (!['home', 'environment', 'settings'].includes(page)) throw new Error('无效的导航页面');
     landingPage = page;
     store.activate(null);
   });

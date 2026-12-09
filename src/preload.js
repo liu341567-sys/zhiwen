@@ -21,7 +21,6 @@ contextBridge.exposeInMainWorld('browserAPI', {
   showToast: notification => ipcRenderer.invoke('browser:toast', notification),
   positionToast: bounds => ipcRenderer.invoke('browser:toast', { bounds }),
   updateUIPreferences: preferences => ipcRenderer.invoke('browser:ui-preferences', preferences),
-  setNavigationOverlay: visible => ipcRenderer.invoke('browser:navigation-overlay', visible),
   startLoginDiagnostics: () => ipcRenderer.invoke('browser:diagnostics-start'),
   getLoginDiagnostics: () => ipcRenderer.invoke('browser:diagnostics-get'),
   stopLoginDiagnostics: () => ipcRenderer.invoke('browser:diagnostics-stop'),

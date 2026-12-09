@@ -61,7 +61,7 @@ async function runScale(scale, origin) {
     const layout = () => shell.evaluate(() => {
       const rect = node => { const r = node.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; };
       return { list: rect(document.getElementById('profile-list')), heading: rect(document.querySelector('.sidebar-heading')),
-        search: rect(document.getElementById('profile-search')), footer: rect(document.querySelector('.sidebar-bottom')) };
+        search: rect(document.getElementById('profile-search')), sidebar: rect(document.querySelector('.sidebar')) };
     });
     const position = () => list.evaluate(n => ({ scroll: n.scrollTop, max: n.scrollHeight - n.clientHeight }));
     const center = async id => {

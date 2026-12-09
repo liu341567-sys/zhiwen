@@ -2,7 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const defaults = () => ({ version: 1, sidebarCollapsed: false, environmentSearch: '',
+const defaults = () => ({ version: 1, environmentSearch: '',
   environmentScroll: 0, overviewScroll: 0, windowSize: null, windowMaximized: false });
 
 // UI preferences deliberately live outside profiles.json and browser Sessions.
@@ -29,10 +29,9 @@ class UIPreferences {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('无效的界面配置');
     if (Object.keys(input).some(key => !Object.hasOwn(this.state, key) || key === 'version')) throw new Error('不支持的界面配置');
     const next = { ...this.state };
-    for (const key of ['sidebarCollapsed', 'windowMaximized']) {
-      if (!Object.hasOwn(input, key)) continue;
-      if (typeof input[key] !== 'boolean') throw new Error('无效的界面状态');
-      next[key] = input[key];
+    if (Object.hasOwn(input, 'windowMaximized')) {
+      if (typeof input.windowMaximized !== 'boolean') throw new Error('无效的界面状态');
+      next.windowMaximized = input.windowMaximized;
     }
     if (Object.hasOwn(input, 'environmentSearch')) {
       if (typeof input.environmentSearch !== 'string' || input.environmentSearch.length > 560) throw new Error('无效的搜索条件');

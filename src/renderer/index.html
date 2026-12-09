@@ -10,34 +10,27 @@
     <script src="./app.js" defer></script>
   </head>
   <body class="navigation-loading">
-    <div class="app-shell home-active">
-      <nav class="global-navigation" aria-label="主导航">
+    <div class="app-shell" data-page="home">
+      <nav id="global-navigation" class="global-navigation" aria-label="主导航">
         <img class="rail-logo" src="../assets/qiye-vertical.png" alt="栖页" draggable="false" />
         <div class="rail-brand"><img src="../assets/qiye.png" alt="" draggable="false" /><span>栖页 · 多账号浏览器</span></div>
         <button id="home-navigation" class="rail-button active" type="button" aria-current="page" aria-controls="home-view" title="首页"><span data-icon="home"></span><span>首页</span></button>
-        <button id="environment-navigation" class="rail-button" type="button" aria-label="账号环境管理" title="账号环境管理；收起后右键可临时查看环境列表" aria-controls="overview-view secondary-sidebar" aria-expanded="true"><span data-icon="layers"></span><span>环境</span></button>
-        <button id="sidebar-toggle" class="rail-button rail-layout-button" type="button" hidden aria-label="收起侧栏" title="收起侧栏" aria-controls="secondary-sidebar" aria-expanded="true"><span data-icon="arrow-left"></span><span>收起</span></button>
+        <button id="environment-navigation" class="rail-button" type="button" aria-label="账号环境管理" title="账号环境管理" aria-controls="overview-view secondary-sidebar"><span data-icon="layers"></span><span>环境</span></button>
+        <button id="settings-navigation" class="rail-button" type="button" aria-controls="settings-view" title="设置"><span data-icon="settings"></span><span>设置</span></button>
+        <button id="rail-toggle" class="rail-button rail-layout-button" type="button" aria-label="收起主导航" title="收起主导航" aria-controls="global-navigation" aria-expanded="true"><span data-icon="arrow-left"></span><span>收起</span></button>
       </nav>
       <aside id="secondary-sidebar" class="sidebar" aria-label="账号环境侧栏" hidden>
-        <header class="secondary-heading"><h2 id="secondary-title">账号环境管理</h2><button id="sidebar-overlay-close" class="icon-button" type="button" aria-label="关闭临时侧栏" hidden><span data-icon="x"></span></button></header>
+        <header class="secondary-heading"><h2 id="secondary-title">账号环境管理</h2></header>
         <div id="environment-sidebar-content" class="environment-sidebar-content">
-        <button id="sidebar-create" class="button button-primary sidebar-create" type="button"><span data-icon="plus"></span>新建独立环境<span class="shortcut">Ctrl+T</span></button>
-        <div class="sidebar-heading"><h2>我的环境</h2><span id="profile-count" class="count">0</span></div>
-        <label class="search-field"><span data-icon="search"></span><input id="profile-search" type="search" placeholder="搜索名称或备注" aria-label="搜索环境名称或备注" autocomplete="off" /></label>
-        <div id="profile-list" class="profile-list" aria-label="已保存环境"></div>
-        <div id="sidebar-empty" class="sidebar-empty" hidden>还没有保存的环境<br /><span>从新建第一个环境开始</span></div>
-        <div class="sidebar-bottom">
-          <div id="persistence-warning" class="persistent-warning" role="status" hidden></div>
-          <div class="storage-status"><span class="status-dot"></span><span>环境数据保存在本机</span><span data-icon="lock"></span></div>
-          <p>关闭标签页会保留环境数据</p>
-          <button id="data-path-button" class="text-button data-path-button" type="button" aria-label="查看环境数据保存位置">查看保存位置<span data-icon="chevron-right"></span></button>
-          <div id="data-path-detail" class="data-path-detail" hidden></div>
-        </div>
+          <button id="sidebar-create" class="button button-primary sidebar-create" type="button"><span data-icon="plus"></span>新建独立环境<span class="shortcut">Ctrl+T</span></button>
+          <div class="sidebar-heading"><h2>我的环境</h2><span id="profile-count" class="count">0</span></div>
+          <label class="search-field"><span data-icon="search"></span><input id="profile-search" type="search" placeholder="搜索名称或备注" aria-label="搜索环境名称或备注" autocomplete="off" /></label>
+          <div id="profile-list" class="profile-list" aria-label="已保存环境"></div>
+          <div id="sidebar-empty" class="sidebar-empty" hidden>还没有保存的环境<br /><span>从新建第一个环境开始</span></div>
         </div>
       </aside>
 
       <main class="main-panel">
-        <button id="sidebar-overlay-backdrop" class="sidebar-overlay-backdrop" type="button" aria-label="关闭临时侧栏" hidden></button>
         <div id="browser-chrome" class="browser-chrome" hidden>
           <div id="tab-bar" class="tab-bar" aria-label="已打开环境" hidden>
             <div id="tab-list" class="tab-list" role="tablist" aria-label="环境标签页"></div>
@@ -109,6 +102,18 @@
             </div>
           </div>
         </section>
+        <section id="settings-view" class="overview-view settings-view" aria-labelledby="settings-title" hidden>
+          <div class="settings-content">
+            <header class="saved-heading"><div class="directory-intro"><span class="home-section-icon" data-icon="settings" aria-hidden="true"></span><h1 id="settings-title">设置</h1></div></header>
+            <section class="storage-card" aria-labelledby="storage-title">
+              <header class="home-panel-heading"><span class="home-section-icon" data-icon="lock" aria-hidden="true"></span><div><h2 id="storage-title">环境数据存储</h2><p class="storage-status"><span class="status-dot" aria-hidden="true"></span>环境数据保存在本机</p></div></header>
+              <p class="storage-description">关闭标签页会保留环境数据。</p>
+              <div id="persistence-warning" class="persistent-warning" role="status" hidden></div>
+              <button id="data-path-button" class="button button-secondary data-path-button" type="button" aria-controls="data-path-detail" aria-expanded="false" aria-label="查看环境数据保存位置">查看保存位置<span data-icon="chevron-right"></span></button>
+              <div id="data-path-detail" class="data-path-detail" hidden></div>
+            </section>
+          </div>
+        </section>
         <section id="overview-view" class="overview-view" aria-labelledby="environment-page-title" hidden>
           <header class="saved-heading">
             <div class="directory-intro"><span class="home-section-icon" data-icon="layers" aria-hidden="true"></span><div><h1 id="environment-page-title">账号环境</h1><p>已保存 <span id="overview-count">0</span> 个环境</p></div></div>
@@ -120,7 +125,6 @@
         <section id="browser-view" class="browser-view" aria-label="网页内容" hidden>
           <div id="browser-loading" class="browser-loading" hidden></div>
           <div id="browser-viewport" class="browser-viewport">
-            <img id="navigation-page-frame" class="navigation-page-frame" alt="" aria-hidden="true" hidden />
             <div id="browser-error" class="browser-error" hidden><span class="error-icon" data-icon="globe"></span><h2>暂时无法打开这个页面</h2><p id="browser-error-message"></p><button id="error-reload" class="button button-primary" type="button"><span data-icon="reload"></span>重新加载</button><button id="error-overview" class="text-button" type="button">返回账号环境</button></div>
           </div>
         </section>

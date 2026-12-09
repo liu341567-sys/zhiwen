@@ -24,6 +24,7 @@
     layers: ['m12 3 10 5-10 5L2 8l10-5Z', 'm2 12 10 5 10-5M2 16l10 5 10-5'],
     lock: ['M6 10h12v11H6z', 'M8 10V6a4 4 0 0 1 8 0v4M12 14v3'],
     sliders: ['M4 21v-7M4 10V3M12 21v-11M12 6V3M20 21v-3M20 14V3M1 10h6M9 6h6M17 14h6'],
+    settings: ['M10 2h4l.6 3 2 .9 2.7-1.3 2 3.4-2.2 2a7 7 0 0 1 0 4l2.2 2-2 3.4-2.7-1.3-2 .9-.6 3h-4l-.6-3-2-.9-2.7 1.3-2-3.4 2.2-2a7 7 0 0 1 0-4L2.7 8l2-3.4 2.7 1.3 2-.9Z', 'M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z'],
     user: ['M20 21v-2a6 6 0 0 0-6-6h-4a6 6 0 0 0-6 6v2', 'M16 6a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z'],
     'shield-check': ['m12 2 8 4v6c0 5-8 10-8 10S4 17 4 12V6l8-4Z', 'm8 12 3 3 5-6'],
     folder: ['M3 7V4h6l2 3h10v13H3V7Z'],
@@ -125,7 +126,7 @@
   function findProfile(id) { return state.profiles.find((profile) => profile.id === id); }
   function isOpen(id) { return state.openTabs.some((tab) => tab.id === id); }
   function activeTab() { return state.openTabs.find((tab) => tab.id === state.activeId); }
-  function showingHome() { return !state.activeId && state.landingPage === 'home'; }
+  function currentPage() { return state.activeId ? 'environment' : state.landingPage; }
   function dialogIsOpen() { return !!document.querySelector('dialog[open]') || modalOpening; }
   function initials(name) { return Array.from(String(name || '环境').trim())[0] || '环'; }
   function findPlatform(id) { return Array.isArray(state.platformPresets) ? state.platformPresets.find((preset) => preset.id === id) : undefined; }
@@ -221,14 +222,14 @@
   function applyState(next) {
     if (!next || !Array.isArray(next.profiles) || !Array.isArray(next.openTabs)) return;
     state = next;
-    navigation.applyLayout(next, showingHome());
+    navigation.applyLayout(next, currentPage());
     buildPlatformChoices();
     render();
   }
 
   async function call(method, ...args) {
     if (!api || typeof api[method] !== 'function') throw new Error('浏览器接口尚未连接，请重新启动应用。');
-    if (['openProfile', 'createProfile', 'showOverview'].includes(method)) await navigation.environmentAction();
+    if (method === 'showOverview') finishProfileDrag();
     const result = await api[method](...args);
     applyState(result);
     return result;
@@ -556,7 +557,7 @@
   }
 
   function renderHomeOverview() {
-    if (!showingHome()) return;
+    if (currentPage() !== 'home') return;
     const total = state.profiles.length;
     const opened = state.openTabs.length;
     const counts = new Map();
@@ -623,19 +624,22 @@
 
   function renderNavigation() {
     const tab = activeTab();
-    const home = showingHome();
-    $('home-view').hidden = !home;
-    $('browser-chrome').hidden = home;
-    $('tab-bar').hidden = home;
+    const page = currentPage();
+    const environment = page === 'environment';
+    $('home-view').hidden = page !== 'home';
+    $('settings-view').hidden = page !== 'settings';
+    $('browser-chrome').hidden = !environment;
+    $('tab-bar').hidden = !environment;
     const directory = $('overview-view');
-    const revealDirectory = directory.hidden && !home && !tab;
-    directory.hidden = home || Boolean(tab);
+    const revealDirectory = directory.hidden && environment && !tab;
+    directory.hidden = !environment || Boolean(tab);
     if (revealDirectory) navigation.restoreDirectoryScroll();
     $('browser-view').hidden = !tab;
     document.querySelector('.navigation-toolbar').hidden = !tab;
-    for (const [id, current] of [['home-navigation', home], ['environment-navigation', !home]]) {
-      $(id).classList.toggle('active', current);
-      $(id).setAttribute('aria-current', current ? 'page' : 'false');
+    for (const name of ['home', 'environment', 'settings']) {
+      const button = $(`${name}-navigation`);
+      button.classList.toggle('active', page === name);
+      button.setAttribute('aria-current', page === name ? 'page' : 'false');
     }
     $('back-button').disabled = !tab?.canGoBack;
     $('forward-button').disabled = !tab?.canGoForward;
@@ -683,7 +687,7 @@
       const rect = $('browser-viewport').getBoundingClientRect();
       const browsing = Boolean(activeTab());
       const bounds = { x: Math.round(rect.x), y: Math.round(rect.y), width: browsing ? Math.round(rect.width) : 0, height: browsing ? Math.round(rect.height) : 0 };
-      if (!browsing && !showingHome()) {
+      if (!browsing && currentPage() === 'environment') {
         const available = $('overview-view').getBoundingClientRect();
         bounds.backing = { x: Math.round(available.x), y: Math.round(available.y), width: Math.round(available.width), height: Math.round(available.height) };
       }
@@ -974,17 +978,19 @@
   $('custom-platform').addEventListener('change', () => { if ($('custom-platform').checked) choosePlatform(null); });
   $('profile-url').addEventListener('input', () => { if (selectedPlatformId === null) customUrlDraft = $('profile-url').value; });
   $('home-navigation').addEventListener('click', () => action('showOverview', 'home'));
+  $('settings-navigation').addEventListener('click', () => action('showOverview', 'settings'));
   $('home-enter').addEventListener('click', async () => {
     await action('showOverview', 'environment');
-    if (!showingHome()) $('environment-navigation').focus({ preventScroll: true });
+    if (currentPage() === 'environment') $('environment-navigation').focus({ preventScroll: true });
   });
   $('home-motion-toggle').addEventListener('click', (event) => {
     const paused = $('home-hero-art').classList.toggle('is-paused');
     event.currentTarget.textContent = paused ? '播放动效' : '暂停动效';
   });
-  for (const id of ['environment-navigation', 'error-overview']) {
-    $(id).addEventListener('click', () => action('showOverview', 'environment'));
-  }
+  $('environment-navigation').addEventListener('click', async () => {
+    if (await action('showOverview', 'environment')) navigation.collapseRailForEnvironment();
+  });
+  $('error-overview').addEventListener('click', () => action('showOverview', 'environment'));
   $('profile-search').addEventListener('input', () => { finishProfileDrag(); renderProfiles(); });
   $('active-settings').addEventListener('click', () => { const profile = findProfile(state.activeId); if (profile) openProfileDialog(profile); });
   $('login-diagnostics-button').addEventListener('click', openDiagnosticsDialog);
@@ -1034,7 +1040,7 @@
   }
 
   function handleShortcut(key) {
-    if (dialogIsOpen() || showingHome()) return;
+    if (dialogIsOpen() || currentPage() !== 'environment') return;
     if (key === 't') openProfileDialog();
     else if (key === 'l' && activeTab()) { $('address-input').focus(); $('address-input').select(); }
     else if (key === 'w' && activeTab()) action('closeProfile', state.activeId);
@@ -1050,6 +1056,9 @@
   window.addEventListener('resize', () => {
     scheduleBounds();
     api?.positionToast(toastBounds()).catch(() => {});
+  });
+  document.querySelector('.app-shell').addEventListener('transitionend', (event) => {
+    if (event.propertyName === '--rail-width') api?.positionToast(toastBounds()).catch(() => {});
   });
   new ResizeObserver(scheduleBounds).observe($('browser-viewport'));
   api?.onState(applyState);
