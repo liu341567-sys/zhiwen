@@ -109,16 +109,18 @@ async function runScale(scale, origin) {
     await shell.locator('#profile-cancel').click();
     check(`sidebar-${scale}: rename retains the icon and cached edit controls read current metadata`, () => assert.ok(true));
 
-    const beforeToast = await layout();
-    const beforeToastPosition = await position();
-    await shell.evaluate(() => window.browserAPI.showToast({ message: '独立环境创建成功', type: 'success', bounds: { x: document.querySelector('.sidebar').getBoundingClientRect().right, y: document.querySelector('.navigation-toolbar').getBoundingClientRect().bottom, width: innerWidth } }));
-    await waitFor(() => toast.locator('#toast-message').textContent().then(text => text === '独立环境创建成功'), 'native toast message');
     const nativeToast = () => app.evaluate(({ BrowserWindow }) => {
       const main = BrowserWindow.getAllWindows()[0];
       const view = main.contentView.children.find(v => v.webContents?.getURL().endsWith('/renderer/toast.html'));
       return { visible: view.getVisible(), bounds: view.getBounds(), onTop: main.contentView.children.at(-1) === view,
         accounts: main.contentView.children.filter(v => v.webContents?.profileId && v.getVisible()).map(v => ({ id: v.webContents.profileId, bounds: v.getBounds() })) };
     });
+    await shell.locator('#profile-dialog').waitFor({ state: 'hidden' });
+    await waitFor(() => nativeToast().then(state => state.accounts.length === 1), 'native account resumes after the dialog exits');
+    const beforeToast = await layout();
+    const beforeToastPosition = await position();
+    await shell.evaluate(() => window.browserAPI.showToast({ message: '独立环境创建成功', type: 'success', bounds: { x: document.querySelector('.sidebar').getBoundingClientRect().right, y: document.querySelector('.navigation-toolbar').getBoundingClientRect().bottom, width: innerWidth } }));
+    await waitFor(() => toast.locator('#toast-message').textContent().then(text => text === '独立环境创建成功'), 'native toast message');
     await waitFor(() => nativeToast().then(n => n.visible), 'native toast above a running account');
     const visible = await nativeToast();
     assert.deepEqual(await layout(), beforeToast);
