@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('browserAPI', {
   togglePopup: id => ipcRenderer.invoke('browser:toggle-popup', id),
   deleteProfile: id => ipcRenderer.invoke('browser:delete', id),
   showOverview: page => ipcRenderer.invoke('browser:overview', page),
+  enterWorkspace: () => ipcRenderer.invoke('browser:workspace'),
   navigate: url => ipcRenderer.invoke('browser:navigate', url),
   goBack: () => ipcRenderer.invoke('browser:back'),
   goForward: () => ipcRenderer.invoke('browser:forward'),

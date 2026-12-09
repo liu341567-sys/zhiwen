@@ -432,7 +432,7 @@ async function verifyPlatforms(context) {
     });
     const unexpected = await app.evaluate(() => globalThis.__qiyePlatformUITest.unexpected);
     check(prefix('platform entry interception performs no requests to real platform accounts or external resources'), () => assert.deepEqual(unexpected, []));
-    await shell.locator('#environment-navigation').click();
+    await shell.locator('#directory-navigation').click();
     await screenshot('platform-accounts-overview');
   } finally {
     // Restore the existing layout test's accounts, hooks and active page. Only

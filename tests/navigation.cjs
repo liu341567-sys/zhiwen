@@ -44,7 +44,8 @@ async function run(scale, origin) {
     await shell.waitForFunction(width => Math.abs(innerWidth - width) <= 1, targetWidth);
     const state = () => shell.evaluate(() => browserAPI.getState());
     const environment = () => shell.locator('#environment-navigation');
-    const toggle = () => shell.locator('#rail-toggle');
+    const directoryNav = shell.locator('#directory-navigation');
+    const railButtons = () => shell.locator('.rail-button').evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().toJSON()));
     const layout = () => shell.evaluate(() => {
       const r = n => { const b = n.getBoundingClientRect(); return { x: b.x, y: b.y, width: b.width, height: b.height }; };
       return { main: r(document.querySelector('.main-panel')), rail: r(document.querySelector('.global-navigation')), sidebar: r(document.querySelector('.sidebar')), list: r(document.querySelector('#profile-list')) };
@@ -52,7 +53,15 @@ async function run(scale, origin) {
     const identity = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].contentView.children
       .filter(v => v.webContents?.profileId).map(v => ({ id: v.webContents.profileId, wc: v.webContents.id, bounds: v.getBounds(), visible: v.getVisible() })));
     const waitRail = width => until(async () => (await layout()).rail.width === width, `navigation width ${width}`);
-    const wide = await shell.evaluate(() => matchMedia('(min-width: 820px)').matches);
+    const homeRail = await railButtons();
+    await shell.locator('#home-enter').click();
+    await shell.locator('#overview-view').waitFor({ state: 'visible' });
+    assert.equal(await directoryNav.getAttribute('aria-current'), 'page');
+    assert.equal(await shell.locator('#tab-bar').isVisible(), false);
+    assert.equal(await shell.locator('#profile-cards .profile-card').count(), ids.length);
+    assert.ok((await shell.locator('.card-platform').allTextContents()).includes('自定义网址'));
+    assert.deepEqual(await railButtons(), homeRail);
+    check(`navigation-${scale}: the first visit shows all environments and leaves the main navigation in place`, () => assert.ok(true));
     await shell.evaluate(id => browserAPI.openProfile(id), ids[30]);
     let account; await until(() => { account = app.windows().find(page => page.url() === origin); return account; }, 'account');
     await account.waitForFunction(() => window.ready);
@@ -79,7 +88,11 @@ async function run(scale, origin) {
     await shell.evaluate(url => browserAPI.navigate(url), origin);
     await account.waitForFunction(() => window.ready);
     await fixtureTab.locator('.tab-platform-icon svg').waitFor();
-    const token = await account.evaluate(() => window.navigationToken = crypto.randomUUID());
+    const token = await account.evaluate(() => {
+      window.scrollTo(0, 520);
+      return window.navigationToken = crypto.randomUUID();
+    });
+    await account.waitForFunction(() => scrollY === 520);
     assert.equal(await fixtureTab.locator('.tab-color-dot').count(), 0);
     check(`navigation-${scale}: the tab icon follows two current platform pages and a custom page`, () => assert.ok(true));
     const initial = await layout();
@@ -89,23 +102,23 @@ async function run(scale, origin) {
       const logo = document.querySelector('.rail-logo'), rect = logo.getBoundingClientRect();
       const rail = document.querySelector('.global-navigation').getBoundingClientRect();
       const title = document.getElementById('secondary-title'), heading = title.getBoundingClientRect();
-      const create = document.getElementById('sidebar-create').getBoundingClientRect();
+      const directory = document.getElementById('directory-navigation').getBoundingClientRect();
       return { natural: [logo.naturalWidth, logo.naturalHeight], rect: { width: rect.width, height: rect.height },
         centered: Math.abs((rect.left + rect.right) / 2 - (rail.left + rail.right) / 2) <= 1,
         oldLogoCount: document.querySelectorAll('#environment-sidebar-content .brand, .brand-logo').length,
         title: title.textContent, titleFits: title.scrollWidth <= title.clientWidth && title.scrollHeight <= title.clientHeight,
-        titleGap: create.top - heading.bottom, toggleCount: document.querySelectorAll('#rail-toggle').length,
-        oldControls: document.querySelectorAll('#sidebar-toggle, #sidebar-overlay-close, #sidebar-overlay-backdrop, #secondary-sidebar #data-path-button').length };
+        titleGap: directory.top - heading.bottom,
+        oldControls: document.querySelectorAll('#rail-toggle, #sidebar-overlay-close, #sidebar-overlay-backdrop, #secondary-sidebar #data-path-button').length };
     });
     await shell.screenshot({ path: path.join(output, `navigation-${scale}-expanded.png`) });
     check(`navigation-${scale}: original vertical logo is proportional and centered; redundant logo and collapse controls are absent`, () => {
       assert.deepEqual(branding.natural, [998, 1313]); assert.ok(branding.centered);
       assert.ok(Math.abs(branding.rect.width / branding.rect.height - 998 / 1313) < .01);
-      assert.equal(branding.oldLogoCount, 0); assert.equal(branding.oldControls, 0); assert.equal(branding.toggleCount, 1);
+      assert.equal(branding.oldLogoCount, 0); assert.equal(branding.oldControls, 0);
       assert.equal(branding.title, '账号环境管理'); assert.equal(branding.titleFits, true); assert.ok(branding.titleGap < 30);
     });
     assert.deepEqual(await shell.locator('.global-navigation button').evaluateAll(buttons => buttons.map(button => button.id)),
-      ['home-navigation', 'environment-navigation', 'settings-navigation', 'rail-toggle']);
+      ['home-navigation', 'environment-navigation', 'settings-navigation']);
     const beforeHome = (await identity())[0];
     const beforeHomeScroll = await shell.locator('#profile-list').evaluate(node => node.scrollTop);
     await shell.locator('#home-navigation').click();
@@ -114,7 +127,8 @@ async function run(scale, origin) {
     for (const selector of ['#secondary-sidebar', '#tab-bar']) {
       assert.equal(await shell.locator(selector).isVisible(), false);
     }
-    await waitRail(wide ? 226 : 64);
+    await waitRail(64);
+    assert.deepEqual(await railButtons(), homeRail);
     assert.equal(await shell.locator('#home-saved-count').textContent(), '50');
     assert.equal(await shell.locator('#home-open-count').textContent(), '1');
     assert.equal(await shell.locator('#home-platform-count').textContent(), '6');
@@ -156,50 +170,28 @@ async function run(scale, origin) {
     await shell.emulateMedia({ reducedMotion: 'reduce' });
     await until(() => motion().then(items => items.length === 0), 'artwork becomes static when reduced motion is requested');
     assert.equal(await motionToggle.isVisible(), false);
+    assert.equal(await shell.locator('#home-view').evaluate(node => getComputedStyle(node).animationName), 'none');
     assert.equal(await shell.locator('#home-open-count').textContent(), '1');
     await shell.emulateMedia({ reducedMotion: null });
     check(`navigation-${scale}: only the illustration loops and its motion can be paused or disabled`, () => assert.ok(true));
     await shell.screenshot({ path: path.join(output, `navigation-${scale}-home.png`) });
     await shell.locator('#home-enter').click();
-    await shell.locator('#overview-view').waitFor({ state: 'visible' });
+    await shell.locator('#browser-view').waitFor({ state: 'visible' });
     await waitRail(64);
-    assert.equal(await shell.locator('#profile-cards .profile-card').count(), ids.length);
     assert.equal(await shell.locator('#profile-list').evaluate(node => node.scrollTop), beforeHomeScroll);
-    await shell.locator(`[data-focus-key="tab:${ids[30]}"]`).click();
-    await until(() => identity().then(v => v[0].visible), 'original native page after landing-page navigation');
-    check(`navigation-${scale}: read-only Home summarizes local accounts and preserves tabs, viewport and sidebar scroll`, () => assert.ok(true));
-    if (wide) {
-      const motion = await toggle().evaluate(button => {
-        const panel = document.querySelector('.app-shell');
-        const rail = document.querySelector('.global-navigation');
-        button.click();
-        rail.getBoundingClientRect();
-        const animation = panel.getAnimations().find(animation => animation.transitionProperty === '--rail-width');
-        if (!animation) return null;
-        const timing = getComputedStyle(panel).transitionTimingFunction;
-        animation.currentTime = animation.effect.getTiming().duration / 3;
-        return { timing, width: rail.getBoundingClientRect().width };
-      });
-      assert.match(motion?.timing || '', /cubic-bezier/);
-      assert.ok(motion.width > 64 && motion.width < 226);
-      await waitRail(226);
-      assert.equal(await toggle().getAttribute('aria-label'), '收起主导航');
-      assert.equal(await shell.locator('#secondary-sidebar').isVisible(), true);
-      await until(() => identity().then(v => v[0].bounds.x === 466 && v[0].visible), 'native view follows wide navigation');
-      assert.equal((await layout()).main.width, initial.main.width - 162);
-      await toggle().click();
-      await waitRail(64);
-      assert.equal(await toggle().getAttribute('aria-label'), '展开主导航');
-      await until(() => identity().then(v => v[0].bounds.x === 304 && v[0].visible), 'native view follows compact navigation');
-      assert.equal((await identity())[0].wc, baseNative[0].wc);
-      assert.equal(await sameRows(), true);
-      check(`navigation-${scale}: eased rail resizing keeps the directory visible and reuses the native account and rows`, () => assert.ok(true));
-    }
+    assert.equal((await state()).activeId, ids[30]);
+    await until(() => identity().then(v => v[0].visible), 'original native page after Home');
+    await environment().click();
+    assert.equal(await shell.locator('#browser-view').isVisible(), true);
+    assert.equal(await directoryNav.getAttribute('aria-current'), 'false');
+    assert.equal(await sameRows(), true);
+    check(`navigation-${scale}: Home summarizes local accounts and the Environment entry resumes the current browser`, () => assert.ok(true));
 
     const settings = shell.locator('#settings-navigation');
     await settings.click();
     await shell.locator('#settings-view').waitFor({ state: 'visible' });
-    await waitRail(wide ? 226 : 64);
+    await waitRail(64);
+    assert.deepEqual(await railButtons(), homeRail);
     assert.equal(await settings.getAttribute('aria-current'), 'page');
     assert.equal(await shell.locator('#secondary-sidebar').isVisible(), false);
     assert.equal(await shell.locator('#tab-bar').isVisible(), false);
@@ -213,15 +205,36 @@ async function run(scale, origin) {
     await shell.keyboard.press('Control+t');
     assert.equal(await shell.locator('#profile-dialog').isVisible(), false);
     await environment().click();
-    await shell.locator('#overview-view').waitFor({ state: 'visible' });
-    await waitRail(64);
+    await shell.locator('#browser-view').waitFor({ state: 'visible' });
     assert.equal(await shell.locator('#secondary-sidebar').isVisible(), true);
     assert.equal(await shell.locator('#data-path-button').isVisible(), false);
-    await shell.locator(`[data-focus-key="tab:${ids[30]}"]`).click();
+    assert.equal((await state()).activeId, ids[30]);
     await until(() => identity().then(v => v[0].visible), 'native account after leaving Settings');
-    assert.deepEqual(await account.evaluate(() => ({ token: window.navigationToken, stored: localStorage.getItem('navigation-data'), cookie: document.cookie })),
-      { token, stored: 'retained', cookie: 'navigation=retained' });
-    check(`navigation-${scale}: Settings owns the storage path and switching modules preserves the native account`, () => assert.ok(true));
+    assert.equal((await identity())[0].wc, baseNative[0].wc);
+    assert.deepEqual(await account.evaluate(() => ({ token: window.navigationToken, stored: localStorage.getItem('navigation-data'), cookie: document.cookie, y: scrollY })),
+      { token, stored: 'retained', cookie: 'navigation=retained', y: 520 });
+    assert.deepEqual(await railButtons(), homeRail);
+    check(`navigation-${scale}: Settings returns to the same native account, page position and storage`, () => assert.ok(true));
+
+    await directoryNav.click();
+    await shell.locator('#overview-view').waitFor({ state: 'visible' });
+    assert.equal(await directoryNav.getAttribute('aria-current'), 'page');
+    assert.equal((await state()).activeId, null);
+    assert.equal(await shell.locator('#tab-bar button').count(), 2);
+    await settings.click();
+    await shell.locator('#settings-view').waitFor({ state: 'visible' });
+    await environment().click();
+    await shell.locator('#overview-view').waitFor({ state: 'visible' });
+    await fixtureTab.click();
+    await shell.locator('#browser-view').waitFor({ state: 'visible' });
+    await settings.click();
+    await shell.locator('#settings-view').waitFor({ state: 'visible' });
+    await shell.evaluate(id => browserAPI.closeProfile(id), ids[30]);
+    await environment().click();
+    await shell.locator('#overview-view').waitFor({ state: 'visible' });
+    assert.equal(await shell.locator('#tab-bar').isVisible(), false);
+    assert.equal((await state()).openTabs.length, 0);
+    check(`navigation-${scale}: All Environments stays selected and a closed browser is never reopened`, () => assert.ok(true));
 
     await shell.locator('#profile-search').fill('导航账号');
     await shell.locator('#profile-list').evaluate(n => n.scrollTop = 1600);
@@ -265,7 +278,6 @@ async function run(scale, origin) {
     await app.evaluate(({ BrowserWindow }) => { const main = BrowserWindow.getAllWindows()[0]; main.unmaximize(); main.setMinimumSize(0, 0); main.setContentSize(600, 480); });
     await until(() => shell.evaluate(() => innerWidth === 600), 'narrow window resize');
     await waitRail(64);
-    assert.equal(await toggle().isVisible(), false);
     assert.equal(await shell.locator('#secondary-sidebar').isVisible(), true);
     const narrowLayout = await layout();
     assert.ok(Math.abs(narrowLayout.sidebar.width - 198) < 1);
@@ -276,7 +288,7 @@ async function run(scale, origin) {
 }
 (async () => {
   fs.mkdirSync(output, { recursive: true });
-  const server = http.createServer((_q, r) => r.end('<!doctype html><title>Local navigation account</title><script>window.ready=true</script><p>Live account retained</p>'));
+  const server = http.createServer((_q, r) => r.end('<!doctype html><title>Local navigation account</title><script>window.ready=true</script><p style="min-height: 1800px">Live account retained</p>'));
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   try { for (const scale of [1, 1.25, 1.5]) console.log(JSON.stringify({ navigationSummary: await run(scale, `http://127.0.0.1:${server.address().port}/`) })); console.log(`${checks} navigation checks passed across three real device scales.`); }
   finally { server.closeAllConnections(); await new Promise(r => server.close(r)); }

@@ -67,14 +67,7 @@
   let diagnosticsBusy = false;
   let diagnosticsTimer = null;
   let diagnosticsPollGeneration = 0;
-  const navigation = window.createNavigationController({ api, icon, notify,
-    beforeChange: finishProfileDrag, blocked: dialogIsOpen,
-    changed: () => {
-      renderNavigation();
-      scheduleBounds();
-      api?.positionToast(toastBounds()).catch(() => {});
-    }
-  });
+  const navigation = window.createNavigationController({ api, notify });
   window.getNavigationPreferences = () => navigation.preferences();
 
   // Modifier-only key presses must not turn a mouse-focused environment
@@ -222,9 +215,10 @@
   function applyState(next) {
     if (!next || !Array.isArray(next.profiles) || !Array.isArray(next.openTabs)) return;
     state = next;
-    navigation.applyLayout(next, currentPage());
+    const pageChanged = navigation.applyLayout(next, currentPage());
     buildPlatformChoices();
     render();
+    if (pageChanged) api?.positionToast(toastBounds()).catch(() => {});
   }
 
   async function call(method, ...args) {
@@ -354,7 +348,10 @@
       edit.dataset.focusKey = `card-edit:${profile.id}`;
       const title = element('h3', 'card-title', profile.name);
       title.title = profile.name;
-      top.append(avatar(profile), title, edit);
+      const platform = findPlatform(profile.platformId)?.displayName || (profile.platformId ? '未识别平台' : '自定义网址');
+      const description = element('div', 'card-heading');
+      description.append(title, element('p', 'card-platform', platform));
+      top.append(avatar(profile), description, edit);
       const footer = element('div', 'card-footer');
       const cardStatus = status(profile);
       cardStatus.className = 'card-status';
@@ -626,13 +623,15 @@
     const tab = activeTab();
     const page = currentPage();
     const environment = page === 'environment';
+    const hasTabs = environment && Boolean(state.openTabs.length);
     $('home-view').hidden = page !== 'home';
     $('settings-view').hidden = page !== 'settings';
-    $('browser-chrome').hidden = !environment;
-    $('tab-bar').hidden = !environment;
+    $('browser-chrome').hidden = !hasTabs;
+    $('tab-bar').hidden = !hasTabs;
     const directory = $('overview-view');
     const revealDirectory = directory.hidden && environment && !tab;
     directory.hidden = !environment || Boolean(tab);
+    $('directory-navigation').setAttribute('aria-current', directory.hidden ? 'false' : 'page');
     if (revealDirectory) navigation.restoreDirectoryScroll();
     $('browser-view').hidden = !tab;
     document.querySelector('.navigation-toolbar').hidden = !tab;
@@ -974,23 +973,23 @@
     }
   });
 
-  for (const id of ['sidebar-create', 'tab-create', 'cards-create', 'empty-create']) $(id).addEventListener('click', () => openProfileDialog());
+  for (const id of ['sidebar-create', 'cards-create', 'empty-create']) $(id).addEventListener('click', () => openProfileDialog());
   $('custom-platform').addEventListener('change', () => { if ($('custom-platform').checked) choosePlatform(null); });
   $('profile-url').addEventListener('input', () => { if (selectedPlatformId === null) customUrlDraft = $('profile-url').value; });
   $('home-navigation').addEventListener('click', () => action('showOverview', 'home'));
   $('settings-navigation').addEventListener('click', () => action('showOverview', 'settings'));
   $('home-enter').addEventListener('click', async () => {
-    await action('showOverview', 'environment');
+    await action('enterWorkspace');
     if (currentPage() === 'environment') $('environment-navigation').focus({ preventScroll: true });
   });
   $('home-motion-toggle').addEventListener('click', (event) => {
     const paused = $('home-hero-art').classList.toggle('is-paused');
     event.currentTarget.textContent = paused ? '播放动效' : '暂停动效';
   });
-  $('environment-navigation').addEventListener('click', async () => {
-    if (await action('showOverview', 'environment')) navigation.collapseRailForEnvironment();
-  });
-  $('error-overview').addEventListener('click', () => action('showOverview', 'environment'));
+  $('environment-navigation').addEventListener('click', () => action('enterWorkspace'));
+  for (const id of ['directory-navigation', 'error-overview']) {
+    $(id).addEventListener('click', () => action('showOverview', 'environment'));
+  }
   $('profile-search').addEventListener('input', () => { finishProfileDrag(); renderProfiles(); });
   $('active-settings').addEventListener('click', () => { const profile = findProfile(state.activeId); if (profile) openProfileDialog(profile); });
   $('login-diagnostics-button').addEventListener('click', openDiagnosticsDialog);
@@ -1056,9 +1055,6 @@
   window.addEventListener('resize', () => {
     scheduleBounds();
     api?.positionToast(toastBounds()).catch(() => {});
-  });
-  document.querySelector('.app-shell').addEventListener('transitionend', (event) => {
-    if (event.propertyName === '--rail-width') api?.positionToast(toastBounds()).catch(() => {});
   });
   new ResizeObserver(scheduleBounds).observe($('browser-viewport'));
   api?.onState(applyState);

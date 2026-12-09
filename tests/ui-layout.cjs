@@ -199,16 +199,16 @@ async function runScale(scale, origin) {
     });
     console.log(JSON.stringify({ scale, actualDpr: dpr, workArea: startup.workArea, initialWindow: startup.bounds,
       note: 'Real Electron scaling; host OS is recorded, not a claim of physical Windows DPI verification.', platform: process.platform }));
-    const brandImage = shell.locator(':is(.rail-logo, .rail-brand img):visible');
+    const brandImage = shell.locator('.rail-logo');
     await brandImage.waitFor({ state: 'visible' });
     await eventually(() => brandImage.evaluate(node => node.complete && node.naturalWidth > 0), 'current navigation logo loaded');
     const brand = await brandImage.evaluate(node => {
       const rect = node.getBoundingClientRect();
-      return { wide: innerWidth >= 820, naturalWidth: node.naturalWidth, naturalHeight: node.naturalHeight, width: rect.width, height: rect.height };
+      return { naturalWidth: node.naturalWidth, naturalHeight: node.naturalHeight, width: rect.width, height: rect.height };
     });
     check(prefix('navigation logo loads at its original aspect ratio'), () => {
-      assert.equal(brand.naturalWidth, brand.wide ? 512 : 998);
-      assert.equal(brand.naturalHeight, brand.wide ? 512 : 1313);
+      assert.equal(brand.naturalWidth, 998);
+      assert.equal(brand.naturalHeight, 1313);
       assert.ok(Math.abs(brand.width / brand.height - brand.naturalWidth / brand.naturalHeight) < .03);
     });
     await shell.locator('#home-view').waitFor({ state: 'visible' });
@@ -358,8 +358,7 @@ async function runScale(scale, origin) {
       check(prefix('saved-data location is reachable and points to the disposable profile directory'), () => assert.ok(dataPath.includes(directory)));
       await shell.locator('#data-path-button').click();
       await shell.locator('#environment-navigation').click();
-      await shell.locator('#overview-view').waitFor({ state: 'visible' });
-      await shell.locator(key('tab', ids[1])).click();
+      await shell.locator('#browser-view').waitFor({ state: 'visible' });
       await nativeBoundsMatch();
     }
 

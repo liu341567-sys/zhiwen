@@ -1,9 +1,3 @@
-@property --rail-width {
-  syntax: '<length>';
-  inherits: true;
-  initial-value: 64px;
-}
-
 :root {
   color-scheme: light;
   --brand: #2155dc;
@@ -56,6 +50,7 @@
   --sidebar-selected: #e3edff;
   --sidebar-selected-hover: #dce8ff;
   --sidebar-selected-border: #b7cdfb;
+  --rail-width: 64px;
   --sidebar-width: 240px;
   --page-inset: clamp(17px, 2.55vw, 42px);
   --font-body: 14px;
@@ -90,7 +85,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, [tabindex]:fo
 }
 /* Shift alone may match native :focus-visible after a mouse click. Scope the
    input-source correction to environment controls; forms keep native focus. */
-:root[data-environment-focus="pointer"] :is(.profile-row button, .profile-card button, .tab button, .sidebar-create, .rail-button, .new-tab-button):focus {
+:root[data-environment-focus="pointer"] :is(.profile-row button, .profile-card button, .tab button, .sidebar-create, .rail-button, .directory-navigation):focus {
   outline: none;
 }
 [hidden] { display: none !important; }
@@ -102,7 +97,6 @@ button, input, textarea, .profile-row, .tab, .profile-card {
 
 /* Layout stays inside the actual CSS-pixel viewport at any desktop scale. */
 .app-shell {
-  --rail-width: 64px;
   display: grid;
   position: relative;
   grid-template-columns: var(--rail-width) var(--sidebar-width) minmax(0, 1fr);
@@ -112,7 +106,6 @@ button, input, textarea, .profile-row, .tab, .profile-card {
   height: 100dvh;
   overflow: hidden;
   background: var(--app-gradient);
-  transition: --rail-width 300ms cubic-bezier(.36, .05, .26, 1);
 }
 .app-shell:not([data-page="environment"]) { grid-template-columns: var(--rail-width) 0 minmax(0, 1fr); }
 .sidebar {
@@ -244,7 +237,7 @@ button, input, textarea, .profile-row, .tab, .profile-card {
 
 /* The tab strip and address controls share one surface above the native viewport. */
 .browser-chrome { flex-shrink: 0; background: var(--glass-chrome); border-bottom: 1px solid var(--line); backdrop-filter: blur(14px); container-type: inline-size; }
-.tab-bar { display: flex; align-items: center; gap: 8px; height: 54px; padding: 8px 12px; overflow: hidden; }
+.tab-bar { display: flex; align-items: center; height: 54px; padding: 8px 12px; overflow: hidden; }
 .tab-list { display: flex; align-items: stretch; gap: 4px; flex: 1 1 0; min-width: 0; height: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .tab-list::-webkit-scrollbar { display: none; }
 .tab { display: grid; grid-template-columns: minmax(0, 1fr) 30px; align-items: center; gap: 4px; flex: 1 0 156px; min-width: 156px; max-width: 224px; padding: 0 6px 0 12px; border: 1px solid transparent; border-radius: 9px; color: var(--secondary); background: transparent; }
@@ -261,9 +254,6 @@ button, input, textarea, .profile-row, .tab, .profile-card {
 .tab-close svg { width: 15px; height: 15px; }
 .tab-close:hover:not(:disabled) { background: var(--surface-pressed); }
 .tab.active .tab-close:hover { background: var(--surface-hover); }
-.new-tab-button { width: 34px; height: 34px; align-self: center; }
-.tab-bar-label { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 7px; color: var(--secondary); background: #e2ebff; font-size: var(--font-small); white-space: nowrap; flex-shrink: 0; }
-.tab-bar-label svg { width: 15px; height: 15px; }
 
 /* Navigation keeps the address field flexible while actions remain reachable. */
 .navigation-toolbar { display: flex; align-items: center; gap: 10px; min-height: 55px; padding: 8px 12px; border-top: 1px solid #dce5f8b5; background: #fbfcff91; }
@@ -284,6 +274,10 @@ button, input, textarea, .profile-row, .tab, .profile-card {
 
 /* Home and account directory. */
 .overview-view { flex: 1; min-width: 0; min-height: 0; padding: 26px 32px 24px; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; scrollbar-color: var(--scrollbar) transparent; }
+@media (prefers-reduced-motion: no-preference) {
+  :is(.overview-view, .browser-chrome) { animation: view-fade-in 160ms cubic-bezier(.2, .7, .2, 1) both; }
+}
+@keyframes view-fade-in { from { opacity: .82; } to { opacity: 1; } }
 .home-view { position: relative; isolation: isolate; padding: 0 var(--page-inset) 34px; }
 .home-view::before {
   position: absolute; z-index: -1; inset: -550px 34% auto -32%; height: 715px; content: '';
@@ -298,7 +292,8 @@ button, input, textarea, .profile-row, .tab, .profile-card {
   min-height: clamp(215px, 17vw, 258px); padding: 24px clamp(0px, .8vw, 12px) 8px;
 }
 .home-intro { grid-area: intro; min-width: 0; }
-.home-product-name { display: block; color: var(--brand-hover); font-size: clamp(13px, 1.05vw, 17px); font-weight: 700; }
+.home-product-name { display: flex; align-items: center; gap: 6px; color: var(--brand-hover); font-size: clamp(13px, 1.05vw, 17px); font-weight: 700; }
+.home-product-name img { width: 28px; height: 28px; object-fit: contain; }
 .home-heading h1 { margin: 8px 0 10px; color: var(--text); font-size: clamp(25px, 3.35cqw, 46px); font-weight: 740; line-height: 1.2; }
 .home-heading h1 span { color: var(--brand); background-image: linear-gradient(135deg, #1639bd, #2866ef); background-clip: text; -webkit-text-fill-color: transparent; }
 .home-heading p { margin: 0; color: var(--secondary); font-size: clamp(13px, 1.03vw, 16px); }
@@ -429,7 +424,10 @@ button, input, textarea, .profile-row, .tab, .profile-card {
 .card-top { display: flex; align-items: center; gap: 9px; }
 .card-top .profile-icon { width: 36px; height: 36px; font-size: 17px; }
 .card-top .icon-button { width: 29px; height: 29px; }
-.card-title { flex: 1; min-width: 0; margin: 0; overflow: hidden; color: var(--text); font-size: 16px; font-weight: 650; line-height: 1.5; text-overflow: ellipsis; white-space: nowrap; }
+.card-heading { flex: 1; min-width: 0; }
+.card-title, .card-platform { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-title { color: var(--text); font-size: 16px; font-weight: 650; line-height: 1.5; }
+.card-platform { color: var(--secondary); font-size: var(--font-small); }
 .card-note { display: -webkit-box; min-height: 39px; margin: 7px 0 9px; overflow: hidden; color: var(--secondary); font-size: var(--font-small); line-height: 1.65; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
 .card-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 9px; border-top: 1px solid var(--line); }
 .card-status { display: flex; align-items: center; gap: 6px; color: var(--secondary); font-size: var(--font-small); white-space: nowrap; }
@@ -594,7 +592,6 @@ button, input, textarea, .profile-row, .tab, .profile-card {
   .overview-view:not(.home-view) { padding-inline: 24px; }
 }
 @container (max-width: 700px) {
-  .tab-bar-label { display: none; }
   .navigation-toolbar { gap: 8px; }
   .address-environment { display: none; }
 }
@@ -636,21 +633,19 @@ button, input, textarea, .profile-row, .tab, .profile-card {
 
 /* Keep the account sidebar scroll separate from the browser and fixed controls. */
 .navigation-loading .app-shell { visibility: hidden; }
-.global-navigation { grid-column: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 12px 6px 8px; border-right: 1px solid #e0e9fb; background: linear-gradient(157deg, #f8fbfff5, #f0f5ffe8 68%, #eaf1ffd9); backdrop-filter: blur(18px); overflow: hidden; }
+.global-navigation { grid-column: 1; display: flex; flex-direction: column; gap: 5px; min-width: 0; min-height: 0; padding: 12px 6px 8px; border-right: 1px solid #e0e9fb; background: linear-gradient(157deg, #f8fbfff5, #f0f5ffe8 68%, #eaf1ffd9); backdrop-filter: blur(18px); overflow: hidden; }
 .rail-logo { display: block; width: 44px; height: auto; margin: 0 auto 12px; object-fit: contain; flex-shrink: 0; }
-.rail-brand { display: none; }
-.rail-button { width: 100%; min-height: 58px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; padding: 7px 2px; border: 0; border-radius: var(--radius-control); color: var(--secondary); background: transparent; font-size: var(--font-small); flex-shrink: 0; }
-.rail-button svg { width: 22px; height: 22px; }
-#home-navigation { min-height: 46px; margin-bottom: 6px; gap: 3px; }
-#home-navigation svg { width: 18px; height: 18px; }
+.rail-button { width: 100%; min-height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 6px 2px; border: 0; border-radius: var(--radius-control); color: var(--secondary); background: transparent; font-size: var(--font-small); flex-shrink: 0; }
+.rail-button svg { width: 20px; height: 20px; }
 .rail-button:hover { color: var(--sidebar-action); background: var(--sidebar-hover); }
 .rail-button.active { color: var(--on-brand); background-color: var(--sidebar-action); background-image: var(--brand-gradient); box-shadow: 0 4px 9px #2155dc25; }
 .rail-button.active:hover { background-color: var(--sidebar-action-hover); }
-.rail-layout-button { display: none; margin-top: auto; }
 .sidebar { grid-column: 2; }
 .secondary-heading { display: flex; align-items: center; min-height: 34px; gap: 6px; margin: 0 0 12px; flex-shrink: 0; }
 .secondary-heading h2 { margin: 0; flex: 1; font-size: var(--font-title); font-weight: 650; white-space: nowrap; }
 .environment-sidebar-content { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; }
+.directory-navigation { justify-content: flex-start; flex-shrink: 0; min-height: 36px; margin-bottom: 8px; padding: 5px 9px; border-color: transparent; color: var(--secondary); background: transparent; }
+.directory-navigation:is(:hover, [aria-current="page"]) { border-color: var(--brand-border); color: var(--brand-hover); background: var(--brand-light); }
 .sidebar .sidebar-heading { margin: 12px 8px 10px; }
 .sidebar .profile-list { flex: 1 1 0; min-height: 48px; max-height: none; overscroll-behavior: contain; }
 .sidebar .sidebar-empty { flex: 1 1 0; min-height: 48px; }
@@ -660,20 +655,7 @@ button, input, textarea, .profile-row, .tab, .profile-card {
   .secondary-heading { margin-bottom: 8px; }
   .sidebar .sidebar-heading { margin-top: 10px; }
   .rail-logo { margin-bottom: 10px; }
-  .rail-button { min-height: 54px; }
 }
-@media (min-width: 820px) {
-  .app-shell:not(.rail-collapsed) { --rail-width: 226px; }
-  .app-shell:not(.rail-collapsed) .global-navigation { gap: 7px; padding: 22px 16px 14px; }
-  .app-shell:not(.rail-collapsed) .rail-logo { display: none; }
-  .app-shell:not(.rail-collapsed) .rail-brand { display: flex; align-items: center; gap: 6px; min-height: 43px; margin: 0 7px 22px; font-size: 15px; font-weight: 710; white-space: nowrap; animation: rail-label-in 240ms ease-out; }
-  .rail-brand img { display: block; width: 34px; height: auto; flex-shrink: 0; }
-  .app-shell:not(.rail-collapsed) :is(.rail-button, #home-navigation) { min-height: 46px; flex-direction: row; justify-content: flex-start; gap: 12px; margin-bottom: 0; padding: 8px 15px; border-radius: 11px; font-size: var(--font-body); font-weight: 650; white-space: nowrap; }
-  .app-shell:not(.rail-collapsed) #home-navigation svg { width: 22px; height: 22px; }
-  .app-shell:not(.rail-collapsed) .rail-button > span:last-child { animation: rail-label-in 240ms ease-out; }
-  .rail-layout-button { display: flex; border-top: 1px solid var(--line); }
-}
-@keyframes rail-label-in { from { opacity: 0; } to { opacity: 1; } }
 @media (min-width: 1200px) {
   .sidebar { padding-inline: 15px; }
   .secondary-heading { height: 35px; }

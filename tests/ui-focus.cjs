@@ -10,7 +10,7 @@ async function verifyInputFocus({ shell, state, ids, check, prefix, screenshot, 
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
   const snapshot = () => shell.evaluate(() => {
     const name = node => node?.dataset?.focusKey || node?.id || node?.tagName;
-    const actions = [...document.querySelectorAll('[data-focus-key], #sidebar-create, #environment-navigation, #tab-create')];
+    const actions = [...document.querySelectorAll('[data-focus-key], #sidebar-create, #environment-navigation, #directory-navigation')];
     const rings = actions.filter(node => {
       const css = getComputedStyle(node);
       return node.matches(':focus') && css.outlineStyle !== 'none' && parseFloat(css.outlineWidth) > 0 && css.outlineColor !== 'rgba(0, 0, 0, 0)';
@@ -89,7 +89,7 @@ async function verifyInputFocus({ shell, state, ids, check, prefix, screenshot, 
     const repeatedState = await state();
     check(prefix('consecutive mouse clicks switch only their target and keep one tab per environment'), () => assert.equal(repeatedState.openTabs.filter(tab => tab.id === ids[1]).length, 1));
 
-    await shell.locator('#environment-navigation').click();
+    await shell.locator('#directory-navigation').click();
     await eventually(async () => (await state()).activeId === null, 'overview after pointer page change');
     await shell.keyboard.down('Shift');
     await expectState(null);
@@ -171,11 +171,9 @@ async function verifyInputFocus({ shell, state, ids, check, prefix, screenshot, 
     await expectState(ids[1], `open:${ids[1]}`);
     check(prefix('Space activates the keyboard-focused environment and preserves focus across rendering'), () => assert.ok(true));
 
-    await shell.locator('#environment-navigation').click();
+    await shell.locator('#directory-navigation').click();
     await eventually(async () => (await state()).activeId === null, 'overview for Enter activation');
-    const controls = ['settings-navigation', 'sidebar-create', 'profile-search'];
-    if (await shell.locator('#rail-toggle').isVisible()) controls.splice(1, 0, 'rail-toggle');
-    for (const id of controls) {
+    for (const id of ['sidebar-create', 'profile-search']) {
       await shell.keyboard.press('Tab');
       await eventually(() => shell.evaluate(id => document.activeElement.id === id, id), `keyboard focus reaches ${id}`);
     }

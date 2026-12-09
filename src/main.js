@@ -34,6 +34,7 @@ let store;
 let vault;
 let mainWindow;
 let landingPage = 'home';
+let suspendedEnvironmentId = null;
 let bounds = { x: 276, y: 128, width: 900, height: 640 };
 let backingBounds = bounds;
 let overlayVisible = false;
@@ -495,7 +496,7 @@ function registerIPC() {
     } catch { /* A closing frame cannot checkpoint after it is detached. */ }
     finally { event.returnValue = true; }
   });
-  const serialized = new Set(['create', 'update', 'move', 'open', 'close', 'delete', 'overview', 'navigate', 'back', 'forward', 'reload',
+  const serialized = new Set(['create', 'update', 'move', 'open', 'close', 'delete', 'overview', 'workspace', 'navigate', 'back', 'forward', 'reload',
     'toggle-popup', 'diagnostics-start', 'diagnostics-stop', 'diagnostics-save']);
   const handle = (name, action) => ipcMain.handle(`browser:${name}`, async (event, ...args) => {
     if (quitting || !mainWindow || event.sender !== mainWindow.webContents ||
@@ -513,7 +514,7 @@ function registerIPC() {
       result = await execute();
     }
     updateViews();
-    // Rail animation updates native bounds every frame. Layout changes leave the session snapshot intact.
+    // Layout changes leave the session snapshot intact.
     if (name !== 'bounds') emitState();
     return result === undefined ? snapshot() : result;
   });
@@ -522,6 +523,7 @@ function registerIPC() {
     const profile = store.create(input);
     store.open(profile.id);
     landingPage = 'environment';
+    suspendedEnvironmentId = null;
     await createView(profile.id);
   });
   handle('update', (id, input) => { store.update(id, input); });
@@ -529,6 +531,7 @@ function registerIPC() {
   handle('open', async id => {
     store.open(id);
     landingPage = 'environment';
+    suspendedEnvironmentId = null;
     await createView(id);
   });
   handle('toggle-popup', id => {
@@ -556,8 +559,18 @@ function registerIPC() {
   });
   handle('overview', (page = 'environment') => {
     if (!['home', 'environment', 'settings'].includes(page)) throw new Error('无效的导航页面');
+    const { activeId } = store.getState();
+    if (activeId) store.activate(null);
+    if (page === 'environment') suspendedEnvironmentId = null;
+    else if (landingPage === 'environment') suspendedEnvironmentId = activeId;
     landingPage = page;
-    store.activate(null);
+  });
+  handle('workspace', () => {
+    if (landingPage === 'environment') return;
+    // Re-select an existing view, including its current history and temporary page.
+    if (store.getState().openIds.includes(suspendedEnvironmentId)) store.activate(suspendedEnvironmentId);
+    suspendedEnvironmentId = null;
+    landingPage = 'environment';
   });
   handle('navigate', url => {
     const target = normalizeUrl(url);
