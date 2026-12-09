@@ -264,9 +264,12 @@ async function run(scale, origin) {
     check(`navigation-${scale}: immediate exit after a final scroll checkpoints the current UI`, () => assert.ok(true));
     await app.evaluate(({ BrowserWindow }) => { const main = BrowserWindow.getAllWindows()[0]; main.unmaximize(); main.setMinimumSize(0, 0); main.setContentSize(600, 480); });
     await until(() => shell.evaluate(() => innerWidth === 600), 'narrow window resize');
+    await waitRail(64);
     assert.equal(await toggle().isVisible(), false);
     assert.equal(await shell.locator('#secondary-sidebar').isVisible(), true);
-    assert.ok((await layout()).main.width > 330);
+    const narrowLayout = await layout();
+    assert.ok(Math.abs(narrowLayout.sidebar.width - 198) < 1);
+    assert.ok(Math.abs(narrowLayout.main.width - 338) < 1);
     check(`navigation-${scale}: a narrow window keeps the reduced-width directory and compact main navigation`, () => assert.ok(true));
     return { scale, actualDpr: await shell.evaluate(() => devicePixelRatio), workArea: area, checks: checks - before, fixtureProfiles: 50 };
   } finally { if (app) await app.close(); fs.rmSync(directory, { recursive: true, force: true }); }
