@@ -351,9 +351,9 @@
       edit.title = '编辑环境';
       edit.setAttribute('aria-label', `编辑环境：${profile.name}`);
       edit.dataset.focusKey = `card-edit:${profile.id}`;
-      top.append(avatar(profile), edit);
       const title = element('h3', 'card-title', profile.name);
       title.title = profile.name;
+      top.append(avatar(profile), title, edit);
       const footer = element('div', 'card-footer');
       const cardStatus = status(profile);
       cardStatus.className = 'card-status';
@@ -362,7 +362,7 @@
       open.setAttribute('aria-label', `${isOpen(profile.id) ? '切换到' : '打开'}环境：${profile.name}`);
       open.dataset.focusKey = `card-open:${profile.id}`;
       footer.append(cardStatus, open);
-      card.append(top, title, element('p', 'card-note', profile.notes || '暂无备注'), footer);
+      card.append(top, element('p', 'card-note', profile.notes || '暂无备注'), footer);
       return card;
     }));
     }
@@ -625,6 +625,7 @@
     const tab = activeTab();
     const home = showingHome();
     $('home-view').hidden = !home;
+    $('browser-chrome').hidden = home;
     $('tab-bar').hidden = home;
     const directory = $('overview-view');
     const revealDirectory = directory.hidden && !home && !tab;

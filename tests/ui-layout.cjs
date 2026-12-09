@@ -199,15 +199,16 @@ async function runScale(scale, origin) {
     });
     console.log(JSON.stringify({ scale, actualDpr: dpr, workArea: startup.workArea, initialWindow: startup.bounds,
       note: 'Real Electron scaling; host OS is recorded, not a claim of physical Windows DPI verification.', platform: process.platform }));
-    await shell.locator('.rail-logo').waitFor({ state: 'visible' });
-    await eventually(() => shell.locator('.rail-logo').evaluate(node => node.complete && node.naturalWidth > 0), 'original vertical logo loaded');
-    const brand = await shell.locator('.rail-logo').evaluate(node => {
+    const brandImage = shell.locator(':is(.rail-logo, .rail-brand img):visible');
+    await brandImage.waitFor({ state: 'visible' });
+    await eventually(() => brandImage.evaluate(node => node.complete && node.naturalWidth > 0), 'current navigation logo loaded');
+    const brand = await brandImage.evaluate(node => {
       const rect = node.getBoundingClientRect();
-      return { naturalWidth: node.naturalWidth, naturalHeight: node.naturalHeight, width: rect.width, height: rect.height };
+      return { wide: innerWidth >= 1200, naturalWidth: node.naturalWidth, naturalHeight: node.naturalHeight, width: rect.width, height: rect.height };
     });
-    check(prefix('original vertical logo loads at its original aspect ratio'), () => {
-      assert.equal(brand.naturalWidth, 998);
-      assert.equal(brand.naturalHeight, 1313);
+    check(prefix('navigation logo loads at its original aspect ratio'), () => {
+      assert.equal(brand.naturalWidth, brand.wide ? 512 : 998);
+      assert.equal(brand.naturalHeight, brand.wide ? 512 : 1313);
       assert.ok(Math.abs(brand.width / brand.height - brand.naturalWidth / brand.naturalHeight) < .03);
     });
     await shell.locator('#home-view').waitFor({ state: 'visible' });
@@ -277,6 +278,15 @@ async function runScale(scale, origin) {
         main.setContentSize(width, height);
       }, { width, height, workArea: startup.workArea });
       await eventually(() => shell.evaluate(({ width, height }) => Math.abs(innerWidth - width) <= 1 && Math.abs(innerHeight - height) <= 1, { width, height }), 'real resized content size');
+      const rail = await shell.evaluate(() => {
+        const navigation = document.querySelector('.global-navigation');
+        const button = document.getElementById('environment-navigation');
+        return { width: navigation.offsetWidth, direction: getComputedStyle(button).flexDirection, wide: innerWidth >= 1200 };
+      });
+      check(prefix('main navigation changes to labeled horizontal rows at desktop width'), () => {
+        assert.equal(rail.width, rail.wide ? 226 : 64);
+        assert.equal(rail.direction, rail.wide ? 'row' : 'column');
+      });
       console.log(JSON.stringify({ scale, case: target.label, requested: { width: target.width, height: target.height }, actual: { width, height }, monitorClamped: width !== target.width || height !== target.height }));
       await shell.locator(key('tab', ids[0])).click();
       await eventually(async () => (await state()).activeId === ids[0], 'selected short-name tab');

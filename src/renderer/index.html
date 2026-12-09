@@ -13,6 +13,7 @@
     <div class="app-shell home-active">
       <nav class="global-navigation" aria-label="主导航">
         <img class="rail-logo" src="../assets/qiye-vertical.png" alt="栖页" draggable="false" />
+        <div class="rail-brand"><img src="../assets/qiye.png" alt="" draggable="false" /><span>栖页 · 多账号浏览器</span></div>
         <button id="home-navigation" class="rail-button active" type="button" aria-current="page" aria-controls="home-view" title="首页"><span data-icon="home"></span><span>首页</span></button>
         <button id="environment-navigation" class="rail-button" type="button" aria-label="账号环境管理" title="账号环境管理；收起后右键可临时查看环境列表" aria-controls="overview-view secondary-sidebar" aria-expanded="true"><span data-icon="layers"></span><span>环境</span></button>
         <button id="sidebar-toggle" class="rail-button rail-layout-button" type="button" hidden aria-label="收起侧栏" title="收起侧栏" aria-controls="secondary-sidebar" aria-expanded="true"><span data-icon="arrow-left"></span><span>收起</span></button>
@@ -37,37 +38,44 @@
 
       <main class="main-panel">
         <button id="sidebar-overlay-backdrop" class="sidebar-overlay-backdrop" type="button" aria-label="关闭临时侧栏" hidden></button>
-        <div id="tab-bar" class="tab-bar" aria-label="已打开环境" hidden>
-          <div id="tab-list" class="tab-list" role="tablist" aria-label="环境标签页"></div>
-          <button id="tab-create" class="icon-button new-tab-button" type="button" title="新建独立环境 (Ctrl / ⌘ + T)" aria-label="新建独立环境"><span data-icon="plus"></span></button>
-          <span class="tab-bar-label"><span data-icon="layers"></span>独立环境</span>
-        </div>
-        <div class="navigation-toolbar">
-          <div class="navigation-buttons">
-            <button id="back-button" class="icon-button" type="button" title="后退" aria-label="后退" disabled><span data-icon="arrow-left"></span></button>
-            <button id="forward-button" class="icon-button" type="button" title="前进" aria-label="前进" disabled><span data-icon="arrow-right"></span></button>
-            <button id="reload-button" class="icon-button" type="button" title="刷新" aria-label="刷新" disabled><span data-icon="reload"></span></button>
+        <div id="browser-chrome" class="browser-chrome" hidden>
+          <div id="tab-bar" class="tab-bar" aria-label="已打开环境" hidden>
+            <div id="tab-list" class="tab-list" role="tablist" aria-label="环境标签页"></div>
+            <button id="tab-create" class="icon-button new-tab-button" type="button" title="新建独立环境 (Ctrl / ⌘ + T)" aria-label="新建独立环境"><span data-icon="plus"></span></button>
+            <span class="tab-bar-label"><span data-icon="layers"></span>独立环境</span>
           </div>
-          <form id="address-form" class="address-field" autocomplete="off">
-            <span id="address-icon" data-icon="grid"></span>
-            <input id="address-input" aria-label="网址" type="text" spellcheck="false" placeholder="输入网址" disabled />
-            <span id="address-environment" class="address-environment" hidden><span class="status-dot"></span>独立环境</span>
-          </form>
-          <button id="temporary-page-button" class="text-button" type="button" hidden>关闭临时页面</button>
-          <button id="login-diagnostics-button" class="text-button login-diagnostics-button" type="button" disabled><span data-icon="info"></span>登录诊断</button>
-          <button id="active-settings" class="icon-button" type="button" title="编辑当前环境" aria-label="编辑当前环境" disabled><span data-icon="sliders"></span></button>
+          <div class="navigation-toolbar" hidden>
+            <div class="navigation-buttons">
+              <button id="back-button" class="icon-button" type="button" title="后退" aria-label="后退" disabled><span data-icon="arrow-left"></span></button>
+              <button id="forward-button" class="icon-button" type="button" title="前进" aria-label="前进" disabled><span data-icon="arrow-right"></span></button>
+              <button id="reload-button" class="icon-button" type="button" title="刷新" aria-label="刷新" disabled><span data-icon="reload"></span></button>
+            </div>
+            <form id="address-form" class="address-field" autocomplete="off">
+              <span id="address-icon" data-icon="grid"></span>
+              <input id="address-input" aria-label="网址" type="text" spellcheck="false" placeholder="输入网址" disabled />
+              <span id="address-environment" class="address-environment" hidden><span class="status-dot"></span>独立环境</span>
+            </form>
+            <button id="temporary-page-button" class="text-button" type="button" hidden>关闭临时页面</button>
+            <button id="login-diagnostics-button" class="text-button login-diagnostics-button" type="button" disabled><span data-icon="info"></span>登录诊断</button>
+            <button id="active-settings" class="icon-button" type="button" title="编辑当前环境" aria-label="编辑当前环境" disabled><span data-icon="sliders"></span></button>
+          </div>
         </div>
         <section id="home-view" class="overview-view home-view" aria-label="首页">
           <div class="home-content">
             <header class="home-heading">
               <div class="home-intro">
                 <span class="home-product-name">栖页 · 多账号浏览器</span>
-                <h1>管理<span>多个账号</span>，<wbr />保留<span>独立环境</span></h1>
-                <p>将登录状态、Cookie 和浏览数据分别保存在各自的环境里。</p>
-                <div class="home-actions">
-                  <button id="home-enter" class="button button-primary" type="button">立即使用<span data-icon="arrow-right"></span></button>
-                  <button id="home-motion-toggle" class="text-button home-motion-toggle" type="button" aria-controls="home-hero-art">暂停动效</button>
-                </div>
+                <h1>高效管理<span>多账号</span>，<wbr />保持<span>环境独立</span></h1>
+                <p>为每个账号保留独立的登录状态和浏览数据，随时切回原来的环境。</p>
+                <ul class="home-benefits" aria-label="环境特性">
+                  <li><span data-icon="shield-check" aria-hidden="true"></span>会话隔离</li>
+                  <li><span data-icon="layers" aria-hidden="true"></span>多账号并行</li>
+                  <li><span data-icon="lock" aria-hidden="true"></span>数据本机保存</li>
+                </ul>
+              </div>
+              <div class="home-actions">
+                <button id="home-enter" class="button button-primary" type="button">立即使用<span data-icon="arrow-right"></span></button>
+                <button id="home-motion-toggle" class="text-button home-motion-toggle" type="button" aria-controls="home-hero-art">暂停动效</button>
               </div>
               <div id="home-hero-art" class="home-hero-art" aria-hidden="true">
                 <img src="../assets/home-hero.webp" alt="" draggable="false" />
@@ -80,8 +88,7 @@
             </dl>
             <div class="home-panels">
               <section class="home-panel" aria-labelledby="home-platforms-title">
-                <h2 id="home-platforms-title"><span class="home-section-icon" data-icon="chart" aria-hidden="true"></span>平台分布</h2>
-                <p class="home-panel-caption">按已保存的环境统计</p>
+                <header class="home-panel-heading"><span class="home-section-icon" data-icon="chart" aria-hidden="true"></span><div><h2 id="home-platforms-title">平台分布</h2><p class="home-panel-caption">按已保存的环境统计</p></div></header>
                 <ul id="home-platforms" class="home-platforms" hidden></ul>
                 <p id="home-platforms-empty" class="home-platforms-empty">新建环境并选择预设平台后，这里会显示平台分布。</p>
                 <div id="home-other-platforms" class="home-other-platforms" hidden>
@@ -90,8 +97,7 @@
                 </div>
               </section>
               <section class="home-panel" aria-labelledby="home-features-title">
-                <h2 id="home-features-title"><span class="home-section-icon" data-icon="layers" aria-hidden="true"></span>独立环境</h2>
-                <p class="home-panel-caption">本机环境摘要</p>
+                <header class="home-panel-heading"><span class="home-section-icon" data-icon="layers" aria-hidden="true"></span><div><h2 id="home-features-title">独立环境</h2><p class="home-panel-caption">本机环境摘要</p></div></header>
                 <ul id="home-environments" class="home-environments" aria-label="已保存环境摘要" hidden></ul>
                 <p id="home-environments-empty" class="home-platforms-empty">新建环境后，可在这里查看账号环境的状态。</p>
                 <ul class="home-features">
@@ -104,7 +110,10 @@
           </div>
         </section>
         <section id="overview-view" class="overview-view" aria-labelledby="environment-page-title" hidden>
-          <header class="saved-heading"><h1 id="environment-page-title">账号环境 <span id="overview-count">0</span></h1><button id="cards-create" class="button button-primary" type="button"><span data-icon="plus"></span>新建环境</button></header>
+          <header class="saved-heading">
+            <div class="directory-intro"><span class="home-section-icon" data-icon="layers" aria-hidden="true"></span><div><h1 id="environment-page-title">账号环境</h1><p>已保存 <span id="overview-count">0</span> 个环境</p></div></div>
+            <button id="cards-create" class="button button-primary" type="button"><span data-icon="plus"></span>新建环境</button>
+          </header>
           <div id="profile-cards" class="profile-cards"></div>
           <div id="overview-empty" class="overview-empty" hidden><span class="empty-icon" data-icon="folder-plus"></span><h2>还没有保存的环境</h2><p>新建一个环境，即可独立登录一个账号。</p><button id="empty-create" class="button button-secondary" type="button"><span data-icon="plus"></span>创建第一个环境</button></div>
         </section>
@@ -121,7 +130,9 @@
     <dialog id="profile-dialog" class="modal" aria-labelledby="profile-dialog-title" closedby="none">
       <form id="profile-form">
         <header id="profile-dialog-header">
-          <div class="profile-dialog-heading"><span class="modal-symbol" data-icon="layers"></span><h2 id="profile-dialog-title">新建独立环境</h2><button id="profile-dialog-close" class="icon-button" type="button" aria-label="关闭对话框"><span data-icon="x"></span></button></div>
+          <span class="modal-symbol" data-icon="layers" aria-hidden="true"></span>
+          <h2 id="profile-dialog-title">新建独立环境</h2>
+          <button id="profile-dialog-close" class="icon-button" type="button" aria-label="关闭对话框"><span data-icon="x"></span></button>
           <p id="profile-dialog-description" class="modal-description">从全新的登录状态开始，为一个账号创建专属空间。</p>
         </header>
         <div id="profile-dialog-body">
@@ -145,16 +156,15 @@
     </dialog>
 
     <dialog id="delete-dialog" class="modal delete-modal" aria-labelledby="delete-dialog-title">
-      <div class="modal-heading"><span class="modal-symbol danger-symbol" data-icon="trash"></span><button id="delete-dialog-close" class="icon-button" type="button" aria-label="关闭删除对话框"><span data-icon="x"></span></button></div>
-      <h2 id="delete-dialog-title">永久删除这个环境？</h2><p class="modal-description">即将删除 <strong id="delete-profile-name"></strong>。</p>
+      <header class="modal-heading"><span class="modal-symbol danger-symbol" data-icon="trash" aria-hidden="true"></span><h2 id="delete-dialog-title">永久删除这个环境？</h2><button id="delete-dialog-close" class="icon-button" type="button" aria-label="关闭删除对话框"><span data-icon="x"></span></button></header>
+      <p class="modal-description">即将删除 <strong id="delete-profile-name"></strong>。</p>
       <div class="delete-warning"><span data-icon="alert-triangle"></span><p>该环境的 Cookie、缓存、本地存储和登录状态将被永久清除，无法恢复。其他环境的数据不会受到影响。</p></div>
       <p id="delete-error" class="form-error" role="alert" hidden></p>
       <div class="modal-actions"><button id="delete-cancel" class="button button-secondary" type="button">保留环境</button><button id="delete-confirm" class="button button-danger" type="button">永久删除</button></div>
     </dialog>
 
     <dialog id="diagnostics-dialog" class="modal diagnostics-modal" aria-labelledby="diagnostics-dialog-title">
-      <div class="modal-heading"><span class="modal-symbol" data-icon="info"></span><button id="diagnostics-dialog-close" class="icon-button" type="button" aria-label="关闭登录诊断"><span data-icon="x"></span></button></div>
-      <h2 id="diagnostics-dialog-title">登录诊断</h2>
+      <header class="modal-heading"><span class="modal-symbol" data-icon="info" aria-hidden="true"></span><h2 id="diagnostics-dialog-title">登录诊断</h2><button id="diagnostics-dialog-close" class="icon-button" type="button" aria-label="关闭登录诊断"><span data-icon="x"></span></button></header>
       <p class="modal-description">汇总记录期间完成或失败的知乎请求及页面错误提示。请求数量不代表登录尝试次数；不保存手机号、验证码、密码或登录凭据。</p>
       <p id="diagnostics-status" class="diagnostics-status" role="status" aria-live="polite">尚未开始记录。</p>
       <p class="field-help">点击“开始记录”后回到网页，手动执行一次登录。记录最长持续 120 秒，再次打开这里查看或保存报告。</p>

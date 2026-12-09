@@ -324,7 +324,7 @@ async function main() {
   assert.deepEqual(wordmark, fs.readFileSync(path.join(__dirname, '..', 'branding', 'originals', 'vertical.png')),
     'The navigation asset must use the original uploaded PNG bytes');
   assert.equal(wordmark.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
-  const expectedBrand = { width: wordmark.readUInt32BE(16), height: wordmark.readUInt32BE(20) };
+  const emblem = fs.readFileSync(path.join(__dirname, '..', 'src', 'assets', 'qiye.png'));
   const server = http.createServer((_request, response) => {
     response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
     response.end('<!doctype html><meta charset="utf-8"><title>Installed browser fixture</title><script>window.fixtureReady=true</script><h1>Local installed account check</h1>');
@@ -341,18 +341,21 @@ async function main() {
   try {
     instance = await launch(executable, dataDirectory);
     const shell = instance.shell;
-    await shell.waitForFunction(() => { const image = document.querySelector('.rail-logo'); return image?.complete && image.naturalWidth > 0; });
-    const brand = await shell.evaluate(() => {
-      const image = document.querySelector('.rail-logo');
+    const brandImage = shell.locator(':is(.rail-logo, .rail-brand img):visible');
+    await brandImage.waitFor({ state: 'visible' });
+    const brand = await brandImage.evaluate(async image => {
+      await image.decode();
       const rect = image.getBoundingClientRect();
       return { width: image.naturalWidth, height: image.naturalHeight, displayWidth: rect.width, displayHeight: rect.height,
-        clipped: rect.right > innerWidth || rect.bottom > innerHeight, webdriver: navigator.webdriver, source: image.currentSrc };
+        clipped: rect.right > innerWidth || rect.bottom > innerHeight, webdriver: navigator.webdriver, source: image.currentSrc, wide: innerWidth >= 1200 };
     });
+    const logo = brand.wide ? emblem : wordmark;
+    const expectedBrand = { width: logo.readUInt32BE(16), height: logo.readUInt32BE(20) };
     assert.deepEqual({ width: brand.width, height: brand.height }, expectedBrand);
     assert.ok(brand.displayWidth > 0 && brand.displayHeight > 0 && !brand.clipped);
     assert.ok(Math.abs((brand.displayWidth / brand.displayHeight) / (brand.width / brand.height) - 1) < 0.01, 'The packaged brand image must retain its original aspect ratio');
     assert.equal(brand.webdriver, false, 'This installed smoke test must not load Playwright Electron automation switches');
-    assert.match(brand.source, /\/assets\/qiye-vertical\.png$/);
+    assert.match(brand.source, brand.wide ? /\/assets\/qiye\.png$/ : /\/assets\/qiye-vertical\.png$/);
     assert.equal(await shell.locator('#environment-sidebar-content .brand, .brand-logo, #sidebar-collapse, #sidebar-expand, #settings-sidebar-toggle').count(), 0);
     await shell.locator('#home-view').waitFor({ state: 'visible' });
     assert.equal(await shell.locator('#secondary-sidebar').isVisible(), false);
