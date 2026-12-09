@@ -48,7 +48,8 @@ async function run(scale, origin) {
     const railButtons = () => shell.locator('.rail-button').evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().toJSON()));
     const layout = () => shell.evaluate(() => {
       const r = n => { const b = n.getBoundingClientRect(); return { x: b.x, y: b.y, width: b.width, height: b.height }; };
-      return { main: r(document.querySelector('.main-panel')), rail: r(document.querySelector('.global-navigation')), sidebar: r(document.querySelector('.sidebar')), list: r(document.querySelector('#profile-list')) };
+      return { main: r(document.querySelector('.main-panel')), rail: r(document.querySelector('.global-navigation')),
+        sidebar: r(document.querySelector('.sidebar')), list: r(document.querySelector('#profile-list')), viewport: r(document.getElementById('browser-viewport')) };
     });
     const identity = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].contentView.children
       .filter(v => v.webContents?.profileId).map(v => ({ id: v.webContents.profileId, wc: v.webContents.id, bounds: v.getBounds(), visible: v.getVisible() })));
@@ -120,6 +121,7 @@ async function run(scale, origin) {
     assert.deepEqual(await shell.locator('.global-navigation button').evaluateAll(buttons => buttons.map(button => button.id)),
       ['home-navigation', 'environment-navigation', 'settings-navigation']);
     const beforeHome = (await identity())[0];
+    await fixtureTab.evaluate(node => { window.__originalTab = node; });
     const beforeHomeScroll = await shell.locator('#profile-list').evaluate(node => node.scrollTop);
     await shell.locator('#home-navigation').click();
     await shell.locator('#home-view').waitFor({ state: 'visible' });
@@ -146,6 +148,7 @@ async function run(scale, origin) {
     assert.equal(homeNative.visible, false);
     assert.equal(homeNative.wc, beforeHome.wc);
     assert.deepEqual(homeNative.bounds, beforeHome.bounds);
+    assert.deepEqual((await layout()).viewport, initial.viewport);
     await shell.keyboard.press('Control+t');
     assert.equal(await shell.locator('#profile-dialog').isVisible(), false);
     assert.equal(await shell.locator('#home-enter').innerText(), '立即使用');
@@ -200,6 +203,9 @@ async function run(scale, origin) {
     await pathButton.click();
     assert.equal(await pathButton.getAttribute('aria-expanded'), 'true');
     assert.ok((await shell.locator('#data-path-detail').textContent()).includes(directory));
+    const disclosure = shell.locator('#data-path-disclosure');
+    await disclosure.evaluate(node => Promise.allSettled(node.getAnimations().map(animation => animation.finished)));
+    assert.ok((await disclosure.boundingBox()).height > 20);
     await shell.screenshot({ path: path.join(output, `navigation-${scale}-settings.png`) });
     await pathButton.click();
     await shell.keyboard.press('Control+t');
@@ -215,6 +221,18 @@ async function run(scale, origin) {
       { token, stored: 'retained', cookie: 'navigation=retained', y: 520 });
     assert.deepEqual(await railButtons(), homeRail);
     check(`navigation-${scale}: Settings returns to the same native account, page position and storage`, () => assert.ok(true));
+
+    await shell.evaluate(() => {
+      for (const id of ['home-navigation', 'settings-navigation', 'home-navigation', 'environment-navigation']) {
+        document.getElementById(id).click();
+      }
+    });
+    await until(async () => (await state()).activeId === ids[30], 'latest rapid navigation request restores the account');
+    await shell.locator('#browser-view').waitFor({ state: 'visible' });
+    assert.equal(await fixtureTab.evaluate(node => node === window.__originalTab), true);
+    assert.deepEqual((await layout()).viewport, initial.viewport);
+    assert.deepEqual(await railButtons(), homeRail);
+    check(`navigation-${scale}: rapid module changes reuse tab nodes and keep the browser viewport fixed`, () => assert.ok(true));
 
     await directoryNav.click();
     await shell.locator('#overview-view').waitFor({ state: 'visible' });

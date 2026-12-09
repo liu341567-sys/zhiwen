@@ -48,6 +48,7 @@
   let boundsFrame = 0;
   let lastBounds = '';
   const profileRows = new Map();
+  const tabNodes = new Map();
   let previousProfileQuery = null;
   let cardsFingerprint = null;
   let homeFingerprint = null;
@@ -214,6 +215,7 @@
 
   function applyState(next) {
     if (!next || !Array.isArray(next.profiles) || !Array.isArray(next.openTabs)) return;
+    if (next.revision <= state.revision) return;
     state = next;
     const pageChanged = navigation.applyLayout(next, currentPage());
     buildPlatformChoices();
@@ -235,9 +237,10 @@
   }
 
   function toastBounds() {
-    const main = document.querySelector('.main-panel').getBoundingClientRect();
+    const environment = currentPage() === 'environment';
+    const main = document.querySelector(environment ? '.main-panel' : '.workspace-deck').getBoundingClientRect();
     const chrome = activeTab() ? document.querySelector('.navigation-toolbar') : $('tab-bar');
-    const top = chrome.hidden ? main.top : chrome.getBoundingClientRect().bottom;
+    const top = !environment || chrome.hidden ? main.top : chrome.getBoundingClientRect().bottom;
     return { x: Math.round(main.left), y: Math.round(top), width: Math.round(main.width) };
   }
 
@@ -531,26 +534,53 @@
   }
 
   function renderTabs() {
-    const tabs = state.openTabs.map((tab) => {
+    const list = $('tab-list');
+    const openIds = new Set(state.openTabs.map(tab => tab.id));
+    for (const [id, entry] of tabNodes) {
+      if (openIds.has(id)) continue;
+      entry.root.remove();
+      tabNodes.delete(id);
+    }
+    let position = list.firstElementChild;
+    for (const tab of state.openTabs) {
       const profile = findProfile(tab.id);
-      if (!profile) return null;
-      const root = element('div', `tab${state.activeId === tab.id ? ' active' : ''}`);
-      const select = button('tab-select', '', () => action('openProfile', tab.id));
-      select.role = 'tab';
-      select.setAttribute('aria-selected', String(state.activeId === tab.id));
-      select.setAttribute('aria-controls', 'browser-view');
-      select.dataset.focusKey = `tab:${tab.id}`;
-      const platform = findPlatform(tab.pagePlatformId);
-      select.append(platformIcon(platform?.iconResource, 'tab-platform-icon'), element('span', '', profile.name));
-      select.title = `${profile.name}${tab.title ? ` · ${tab.title}` : ''}`;
-      const close = button('icon-button tab-close', '', () => action('closeProfile', tab.id), 'x');
-      close.title = '关闭环境标签页（保留环境数据）';
-      close.setAttribute('aria-label', `关闭 ${profile.name} 标签页，保留环境数据`);
-      close.dataset.focusKey = `close:${tab.id}`;
-      root.append(select, close);
-      return root;
-    }).filter(Boolean);
-    $('tab-list').replaceChildren(...tabs);
+      if (!profile) continue;
+      const resource = findPlatform(tab.pagePlatformId)?.iconResource;
+      let entry = tabNodes.get(tab.id);
+      if (!entry) {
+        const root = element('div', 'tab');
+        const select = button('tab-select', '', () => action('openProfile', tab.id));
+        select.role = 'tab';
+        select.setAttribute('aria-controls', 'browser-view');
+        select.dataset.focusKey = `tab:${tab.id}`;
+        const mark = platformIcon(resource, 'tab-platform-icon');
+        const name = element('span');
+        select.append(mark, name);
+        const close = button('icon-button tab-close', '', () => action('closeProfile', tab.id), 'x');
+        close.title = '关闭环境标签页（保留环境数据）';
+        close.dataset.focusKey = `close:${tab.id}`;
+        root.append(select, close);
+        entry = { root, select, mark, name, close, resource };
+        tabNodes.set(tab.id, entry);
+      }
+      const selected = state.activeId === tab.id;
+      entry.root.classList.toggle('active', selected);
+      if (entry.select.getAttribute('aria-selected') !== String(selected)) entry.select.setAttribute('aria-selected', String(selected));
+      if (entry.resource !== resource) {
+        const mark = platformIcon(resource, 'tab-platform-icon');
+        entry.mark.replaceWith(mark);
+        entry.mark = mark;
+        entry.resource = resource;
+      }
+      if (entry.name.textContent !== profile.name) {
+        entry.name.textContent = profile.name;
+        entry.close.setAttribute('aria-label', `关闭 ${profile.name} 标签页，保留环境数据`);
+      }
+      const title = `${profile.name}${tab.title ? ` · ${tab.title}` : ''}`;
+      if (entry.select.title !== title) entry.select.title = title;
+      if (entry.root !== position) list.insertBefore(entry.root, position);
+      position = entry.root.nextElementSibling;
+    }
   }
 
   function renderHomeOverview() {
@@ -623,23 +653,20 @@
     const tab = activeTab();
     const page = currentPage();
     const environment = page === 'environment';
-    const hasTabs = environment && Boolean(state.openTabs.length);
-    $('home-view').hidden = page !== 'home';
-    $('settings-view').hidden = page !== 'settings';
-    $('browser-chrome').hidden = !hasTabs;
-    $('tab-bar').hidden = !hasTabs;
+    $('tab-bar').hidden = !state.openTabs.length;
     const directory = $('overview-view');
-    const revealDirectory = directory.hidden && environment && !tab;
-    directory.hidden = !environment || Boolean(tab);
-    $('directory-navigation').setAttribute('aria-current', directory.hidden ? 'false' : 'page');
+    const revealDirectory = directory.inert && environment && !tab;
+    directory.inert = !environment || Boolean(tab);
+    $('directory-navigation').setAttribute('aria-current', directory.inert ? 'false' : 'page');
     if (revealDirectory) navigation.restoreDirectoryScroll();
-    $('browser-view').hidden = !tab;
-    document.querySelector('.navigation-toolbar').hidden = !tab;
+    $('browser-view').inert = !tab;
     for (const name of ['home', 'environment', 'settings']) {
       const button = $(`${name}-navigation`);
       button.classList.toggle('active', page === name);
       button.setAttribute('aria-current', page === name ? 'page' : 'false');
     }
+    previousActiveId = state.activeId;
+    if (!tab) return;
     $('back-button').disabled = !tab?.canGoBack;
     $('forward-button').disabled = !tab?.canGoForward;
     $('reload-button').disabled = !tab;
@@ -653,11 +680,10 @@
     if (previousPageId !== tab?.pageId || document.activeElement !== $('address-input')) {
       $('address-input').value = tab ? (tab.url || findProfile(tab.id)?.lastUrl || findProfile(tab.id)?.startUrl || '') : '';
     }
-    $('address-icon').replaceChildren(icon(tab ? 'globe' : 'grid'));
+    $('browser-view').setAttribute('aria-busy', String(Boolean(tab.loading)));
     $('browser-loading').hidden = !tab?.loading;
     $('browser-error').hidden = !tab?.error;
     $('browser-error-message').textContent = tab?.error ? (typeof tab.error === 'string' ? tab.error : tab.error.message || '请检查网络连接，或尝试输入其他网址。') : '';
-    previousActiveId = state.activeId;
     previousPageId = tab?.pageId;
   }
 
@@ -684,12 +710,7 @@
     boundsFrame = requestAnimationFrame(() => {
       boundsFrame = 0;
       const rect = $('browser-viewport').getBoundingClientRect();
-      const browsing = Boolean(activeTab());
-      const bounds = { x: Math.round(rect.x), y: Math.round(rect.y), width: browsing ? Math.round(rect.width) : 0, height: browsing ? Math.round(rect.height) : 0 };
-      if (!browsing && currentPage() === 'environment') {
-        const available = $('overview-view').getBoundingClientRect();
-        bounds.backing = { x: Math.round(available.x), y: Math.round(available.y), width: Math.round(available.width), height: Math.round(available.height) };
-      }
+      const bounds = { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) };
       const key = JSON.stringify(bounds);
       if (key === lastBounds) return;
       lastBounds = key;
@@ -712,6 +733,8 @@
     syncPlatformSelection();
     $('profile-save').textContent = value ? '正在保存…' : (editId ? '保存修改' : '创建并打开');
     $('delete-confirm').textContent = value ? '正在删除…' : '永久删除';
+    $('profile-save').setAttribute('aria-busy', String(value));
+    $('delete-confirm').setAttribute('aria-busy', String(value));
   }
 
   async function openProfileDialog(profile = null) {
@@ -734,7 +757,7 @@
       // Disable native close requests too: Chromium's repeated Escape can
       // issue a non-cancelable request after a prevented cancel event.
       $('profile-dialog').setAttribute('closedby', profile ? 'closerequest' : 'none');
-      $('profile-dialog-description').textContent = profile ? '更新名称、备注与环境颜色，便于识别这个账号空间。' : '从全新的登录状态开始，为一个账号创建专属空间。';
+      $('profile-dialog-description').textContent = profile ? '更新名称和备注，便于识别这个账号环境。' : '从全新的登录状态开始，为一个账号创建专属空间。';
       $('profile-launch-help').textContent = profile ? '启动网址及平台在创建后不可修改；再次打开会恢复上次的页面。' : '首次打开时访问的网址；再次打开会恢复上次的页面。';
       $('profile-cancel').hidden = !profile;
       $('profile-delete').hidden = !profile;
@@ -752,15 +775,28 @@
   }
 
   async function closeDialog(dialog, restoreFocus = true) {
-    if (dialogBusy || (dialog.id === 'diagnostics-dialog' && diagnosticsBusy)) return;
+    if (!dialog.open || modalOpening || dialogBusy || (dialog.id === 'diagnostics-dialog' && diagnosticsBusy)) return;
+    modalOpening = true;
     if (dialog.id === 'diagnostics-dialog') stopDiagnosticsPolling();
-    dialog.close();
-    await action('setOverlayVisible', false);
-    scheduleBounds();
-    if (restoreFocus) {
-      const target = focusBeforeModal?.isConnected ? focusBeforeModal :
-        [...document.querySelectorAll('[data-focus-key]')].find((node) => node.dataset.focusKey === focusKeyBeforeModal);
-      (target || $('sidebar-create')).focus({ preventScroll: true });
+    const closeMode = dialog.getAttribute('closedby');
+    dialog.setAttribute('closedby', 'none');
+    dialog.classList.add('is-closing');
+    try {
+      // Keep the native webpage under the dialog until its surface has faded out.
+      await Promise.allSettled(dialog.getAnimations().map(animation => animation.finished));
+      dialog.close();
+      await action('setOverlayVisible', false);
+      scheduleBounds();
+      if (restoreFocus) {
+        const target = focusBeforeModal?.isConnected ? focusBeforeModal :
+          [...document.querySelectorAll('[data-focus-key]')].find((node) => node.dataset.focusKey === focusKeyBeforeModal);
+        (target || $('sidebar-create')).focus({ preventScroll: true });
+      }
+    } finally {
+      dialog.classList.remove('is-closing');
+      if (closeMode === null) dialog.removeAttribute('closedby');
+      else dialog.setAttribute('closedby', closeMode);
+      modalOpening = false;
     }
   }
 
@@ -836,9 +872,10 @@
     } finally { modalOpening = false; }
   }
 
-  async function runDiagnosticsAction(method) {
-    if (diagnosticsBusy) return;
+  async function runDiagnosticsAction(method, button) {
+    if (diagnosticsBusy || modalOpening) return;
     diagnosticsBusy = true;
+    button.setAttribute('aria-busy', 'true');
     stopDiagnosticsPolling();
     $('diagnostics-error').hidden = true;
     renderDiagnostics();
@@ -860,12 +897,12 @@
       $('diagnostics-error').textContent = error.message || '诊断操作未能完成，请重试。';
       $('diagnostics-error').hidden = false;
       scheduleDiagnosticsPoll();
-    }
+    } finally { button.removeAttribute('aria-busy'); }
   }
 
   async function openDeleteDialog() {
     const profile = findProfile(editId);
-    if (!profile || dialogBusy) return;
+    if (!profile || dialogBusy || modalOpening) return;
     deleteId = profile.id;
     $('profile-dialog').close();
     $('delete-profile-name').textContent = profile.name;
@@ -917,7 +954,7 @@
 
   $('profile-form').addEventListener('submit', async (event) => {
     event.preventDefault();
-    if (dialogBusy) return;
+    if (dialogBusy || modalOpening) return;
     clearProfileError();
     let invalidField = null;
     try {
@@ -956,7 +993,7 @@
   });
 
   $('delete-confirm').addEventListener('click', async () => {
-    if (!deleteId || dialogBusy) return;
+    if (!deleteId || dialogBusy || modalOpening) return;
     $('delete-error').hidden = true;
     try {
       setDialogBusy(true);
@@ -993,9 +1030,9 @@
   $('profile-search').addEventListener('input', () => { finishProfileDrag(); renderProfiles(); });
   $('active-settings').addEventListener('click', () => { const profile = findProfile(state.activeId); if (profile) openProfileDialog(profile); });
   $('login-diagnostics-button').addEventListener('click', openDiagnosticsDialog);
-  $('diagnostics-start').addEventListener('click', () => runDiagnosticsAction('startLoginDiagnostics'));
-  $('diagnostics-stop').addEventListener('click', () => runDiagnosticsAction('stopLoginDiagnostics'));
-  $('diagnostics-save').addEventListener('click', () => runDiagnosticsAction('saveLoginDiagnostics'));
+  $('diagnostics-start').addEventListener('click', event => runDiagnosticsAction('startLoginDiagnostics', event.currentTarget));
+  $('diagnostics-stop').addEventListener('click', event => runDiagnosticsAction('stopLoginDiagnostics', event.currentTarget));
+  $('diagnostics-save').addEventListener('click', event => runDiagnosticsAction('saveLoginDiagnostics', event.currentTarget));
   $('back-button').addEventListener('click', () => action('goBack'));
   $('forward-button').addEventListener('click', () => action('goForward'));
   $('temporary-page-button').addEventListener('click', () => action('togglePopup', state.activeId));
@@ -1014,10 +1051,10 @@
     $('address-input').blur();
   });
   $('data-path-button').addEventListener('click', () => {
-    const expanded = !$('data-path-detail').hidden;
-    $('data-path-detail').hidden = expanded;
-    $('data-path-button').setAttribute('aria-expanded', String(!expanded));
-    if (!expanded) $('data-path-detail').scrollIntoView({ block: 'nearest' });
+    const path = $('data-path-disclosure');
+    const expanded = path.inert;
+    path.inert = !expanded;
+    $('data-path-button').setAttribute('aria-expanded', String(expanded));
   });
   $('profile-delete').addEventListener('click', openDeleteDialog);
   $('profile-cancel').addEventListener('click', () => { if (editId) closeDialog($('profile-dialog')); });

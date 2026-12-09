@@ -3,7 +3,6 @@
 window.createNavigationController = ({ api, notify }) => {
   const $ = id => document.getElementById(id);
   const shell = document.querySelector('.app-shell');
-  const sidebar = $('secondary-sidebar');
   const profileList = $('profile-list');
   const profileSearch = $('profile-search');
   const overview = $('overview-view');
@@ -18,7 +17,7 @@ window.createNavigationController = ({ api, notify }) => {
     if (!preferences) return;
     if (environmentVisible() && !restoringEnvironment) preferences.environmentScroll = profileList.scrollTop;
     preferences.environmentSearch = profileSearch.value;
-    if (!overview.hidden && !restoringEnvironment) preferences.overviewScroll = overview.scrollTop;
+    if (environmentVisible() && !overview.inert && !restoringEnvironment) preferences.overviewScroll = overview.scrollTop;
   }
 
   function layoutPreferences() {
@@ -57,7 +56,9 @@ window.createNavigationController = ({ api, notify }) => {
       } else collect();
       page = nextPage;
       shell.dataset.page = page;
-      sidebar.hidden = !environmentVisible();
+      $('home-view').inert = page !== 'home';
+      $('settings-view').inert = page !== 'settings';
+      $('environment-workspace').inert = !environmentVisible();
       if (environmentVisible()) {
         const scroll = preferences.environmentScroll;
         restoringEnvironment = true;

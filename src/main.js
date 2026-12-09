@@ -35,8 +35,8 @@ let vault;
 let mainWindow;
 let landingPage = 'home';
 let suspendedEnvironmentId = null;
-let bounds = { x: 276, y: 128, width: 900, height: 640 };
-let backingBounds = bounds;
+let bounds;
+let stateRevision = 0;
 let overlayVisible = false;
 let quitting = false;
 let canQuit = false;
@@ -99,6 +99,7 @@ async function sampleDiagnosticsPage() {
 function snapshot() {
   const state = store.getState();
   return {
+    revision: ++stateRevision,
     profiles: state.profiles,
     uiPreferences: uiPreferences.get(),
     platformPresets,
@@ -136,24 +137,23 @@ function emitState() {
 function updateViews() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const [width, height] = mainWindow.getContentSize();
+  const viewport = bounds || { x: 0, y: 0, width, height };
   const safeBounds = {
-    x: Math.min(bounds.x, width),
-    y: Math.min(bounds.y, height),
-    width: Math.max(0, Math.min(bounds.width, width - bounds.x)),
-    height: Math.max(0, Math.min(bounds.height, height - bounds.y))
+    x: Math.min(viewport.x, width),
+    y: Math.min(viewport.y, height),
+    width: Math.max(0, Math.min(viewport.width, width - viewport.x)),
+    height: Math.max(0, Math.min(viewport.height, height - viewport.y))
   };
-  const activeId = store.getState().activeId;
-  // Keep background accounts at a usable viewport size while a landing page is open.
-  const renderBounds = safeBounds.width > 0 && safeBounds.height > 0 ? safeBounds : {
-    x: Math.min(backingBounds.x, width), y: Math.min(backingBounds.y, height),
-    width: Math.max(0, Math.min(backingBounds.width, width - backingBounds.x)),
-    height: Math.max(0, Math.min(backingBounds.height, height - backingBounds.y))
-  };
+  const activeId = landingPage === 'environment' ? store.getState().activeId : null;
   const pages = [...views, ...[...(popupPages?.entries.values() || [])].map(entry => [entry.environmentId, entry])];
   const selectedPage = popupPages?.active(activeId, views.get(activeId)) || views.get(activeId);
   for (const [id, entry] of pages) {
-    entry.view.setBounds(renderBounds);
-    entry.view.setVisible(entry === selectedPage && id === activeId && !overlayVisible && !entry.error && safeBounds.width > 0 && safeBounds.height > 0);
+    const current = entry.view.getBounds();
+    if (current.x !== safeBounds.x || current.y !== safeBounds.y || current.width !== safeBounds.width || current.height !== safeBounds.height) {
+      entry.view.setBounds(safeBounds);
+    }
+    const visible = Boolean(bounds) && entry === selectedPage && id === activeId && !overlayVisible && !entry.error && safeBounds.width > 0 && safeBounds.height > 0;
+    if (entry.view.getVisible() !== visible) entry.view.setVisible(visible);
   }
   updateToastView();
 }
@@ -596,10 +596,6 @@ function registerIPC() {
       throw new Error('无效的页面尺寸');
     }
     bounds = Object.fromEntries(['x', 'y', 'width', 'height'].map(key => [key, Math.round(next[key])]));
-    if (bounds.width > 0 && bounds.height > 0) backingBounds = bounds;
-    else if (next.backing && ['x', 'y', 'width', 'height'].every(key => Number.isFinite(next.backing[key]) && next.backing[key] >= 0 && next.backing[key] < 50000) && next.backing.width > 0 && next.backing.height > 0) {
-      backingBounds = Object.fromEntries(['x', 'y', 'width', 'height'].map(key => [key, Math.round(next.backing[key])]));
-    }
     return true;
   });
   handle('overlay', visible => {

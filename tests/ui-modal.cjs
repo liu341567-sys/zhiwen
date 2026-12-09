@@ -96,6 +96,7 @@ async function verifyCreateModal(context) {
   };
   await shell.locator('#profile-dialog').waitFor({ state: 'visible' });
   await eventually(() => shell.evaluate(() => document.activeElement.id === 'profile-name' && document.getElementById('profile-dialog-body').scrollTop <= 1), 'new modal starts at the name field');
+  await shell.locator('#profile-dialog').evaluate(node => Promise.allSettled(node.getAnimations().map(animation => animation.finished)));
   // Opening over the previous pointer position can briefly hover the primary
   // action. Sample its normal color only after the real hover transition ends.
   await shell.mouse.move(2, 2);
