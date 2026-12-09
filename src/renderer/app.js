@@ -515,18 +515,19 @@
   }, { capture: true });
   window.addEventListener('blur', () => finishProfileDrag());
 
-  function tabPlatformIcon(tab) {
-    const platform = findPlatform(tab.pagePlatformId);
-    const mark = element('span', 'tab-platform-icon');
+  function platformIcon(resource, className) {
+    const mark = element('span', className);
     mark.setAttribute('aria-hidden', 'true');
-    if (platform) {
-      const image = element('img', 'tab-platform-image');
-      image.alt = '';
-      image.draggable = false;
-      image.addEventListener('error', () => mark.replaceChildren(icon('globe')), { once: true });
-      image.src = platform.iconResource;
-      mark.append(image);
-    } else mark.append(icon('globe'));
+    if (!resource) {
+      mark.append(icon('globe'));
+      return mark;
+    }
+    const image = element('img');
+    image.alt = '';
+    image.draggable = false;
+    image.addEventListener('error', () => mark.replaceChildren(icon('globe')), { once: true });
+    image.src = resource;
+    mark.append(image);
     return mark;
   }
 
@@ -540,7 +541,8 @@
       select.setAttribute('aria-selected', String(state.activeId === tab.id));
       select.setAttribute('aria-controls', 'browser-view');
       select.dataset.focusKey = `tab:${tab.id}`;
-      select.append(tabPlatformIcon(tab), element('span', '', profile.name));
+      const platform = findPlatform(tab.pagePlatformId);
+      select.append(platformIcon(platform?.iconResource, 'tab-platform-icon'), element('span', '', profile.name));
       select.title = `${profile.name}${tab.title ? ` · ${tab.title}` : ''}`;
       const close = button('icon-button tab-close', '', () => action('closeProfile', tab.id), 'x');
       close.title = '关闭环境标签页（保留环境数据）';
@@ -562,6 +564,7 @@
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
     const platforms = state.platformPresets.filter(preset => counts.has(preset.id));
+    const available = state.platformPresets.filter(preset => !counts.has(preset.id));
     const bound = platforms.reduce((sum, preset) => sum + counts.get(preset.id), 0);
     const rows = platforms.map(preset => ({ name: preset.displayName, image: preset.iconResource, count: counts.get(preset.id) }));
     const custom = counts.get(null) ?? 0;
@@ -569,7 +572,7 @@
     if (custom) rows.push({ name: '自定义网址', count: custom });
     if (unknown) rows.push({ name: '未识别平台', count: unknown });
     rows.sort((a, b) => b.count - a.count);
-    const fingerprint = JSON.stringify([total, opened, platforms.length, rows]);
+    const fingerprint = JSON.stringify([total, opened, rows, available]);
     if (fingerprint === homeFingerprint) return;
     homeFingerprint = fingerprint;
     $('home-saved-count').textContent = String(total);
@@ -578,15 +581,7 @@
     const list = $('home-platforms');
     list.replaceChildren(...rows.map(({ name, image, count }) => {
       const row = element('li', 'home-platform-row');
-      const brand = element('span', 'home-platform-icon');
-      brand.setAttribute('aria-hidden', 'true');
-      if (image) {
-        const logo = element('img');
-        logo.alt = '';
-        logo.addEventListener('error', () => brand.replaceChildren(icon('globe')), { once: true });
-        logo.src = image;
-        brand.append(logo);
-      } else brand.append(icon('globe'));
+      const brand = platformIcon(image, 'home-platform-icon');
       const meter = element('meter');
       meter.max = total;
       meter.value = count;
@@ -596,6 +591,13 @@
     }));
     list.hidden = rows.length === 0;
     $('home-platforms-empty').hidden = rows.length !== 0;
+    $('home-other-platforms').hidden = available.length === 0;
+    $('home-available-title').textContent = platforms.length ? '其他预设平台' : '预设平台';
+    $('home-available-platforms').replaceChildren(...available.map(preset => {
+      const item = element('li');
+      item.append(platformIcon(preset.iconResource, 'home-platform-icon'), element('span', '', preset.displayName));
+      return item;
+    }));
   }
 
   function renderNavigation() {
@@ -953,6 +955,10 @@
   $('home-enter').addEventListener('click', async () => {
     await action('showOverview', 'environment');
     if (!showingHome()) $('environment-navigation').focus({ preventScroll: true });
+  });
+  $('home-motion-toggle').addEventListener('click', (event) => {
+    const paused = $('home-session-art').classList.toggle('is-paused');
+    event.currentTarget.textContent = paused ? '播放动效' : '暂停动效';
   });
   for (const id of ['environment-navigation', 'error-overview']) {
     $(id).addEventListener('click', () => action('showOverview', 'environment'));

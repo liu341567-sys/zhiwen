@@ -133,6 +133,24 @@ async function run(scale, origin) {
     await shell.keyboard.press('Control+t');
     assert.equal(await shell.locator('#profile-dialog').isVisible(), false);
     assert.equal(await shell.locator('#home-enter').innerText(), '立即使用');
+    assert.deepEqual(await shell.locator('#home-available-platforms li').allTextContents(), ['抖音', '快手', '百家号']);
+    const motion = () => shell.locator('#home-session-art').evaluate(node => node.getAnimations({ subtree: true })
+      .map(animation => ({ state: animation.playState, loops: animation.effect.getTiming().iterations === Infinity })));
+    const hasMotion = status => motion().then(items => items.length === 4 && items.every(item => item.state === status && item.loops));
+    const motionToggle = shell.locator('#home-motion-toggle');
+    await shell.emulateMedia({ reducedMotion: 'no-preference' });
+    await until(() => hasMotion('running'), 'session artwork loops');
+    await motionToggle.click();
+    await until(() => hasMotion('paused'), 'all session animations pause');
+    assert.equal(await motionToggle.innerText(), '播放动效');
+    await motionToggle.click();
+    await until(() => hasMotion('running'), 'session animations resume');
+    await shell.emulateMedia({ reducedMotion: 'reduce' });
+    await until(() => motion().then(items => items.length === 0), 'artwork becomes static when reduced motion is requested');
+    assert.equal(await motionToggle.isVisible(), false);
+    assert.equal(await shell.locator('#home-open-count').textContent(), '1');
+    await shell.emulateMedia({ reducedMotion: null });
+    check(`navigation-${scale}: only the illustration loops and its motion can be paused or disabled`, () => assert.ok(true));
     await shell.screenshot({ path: path.join(output, `navigation-${scale}-home.png`) });
     await shell.locator('#home-enter').click();
     await shell.locator('#overview-view').waitFor({ state: 'visible' });
