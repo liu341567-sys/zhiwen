@@ -117,12 +117,25 @@ window.createPublishingController = ({ call, notify, element, button, createProf
 
   function syncEditorControls() {
     const article = activeTab?.article;
+    const working = editorBusy || article?.filling;
+    const remaining = article?.remainingTopics || [];
     $('article-toolbar').hidden = !article;
     $('article-toolbar-title').textContent = article?.title || '';
-    fill.disabled = !article || editorBusy || activeTab.loading || Boolean(activeTab.error);
-    $('article-copy-title').disabled = !article || editorBusy;
-    $('article-copy-body').disabled = !article || editorBusy;
-    fill.setAttribute('aria-busy', String(editorBusy));
+    const status = $('article-toolbar-status');
+    const statuses = {
+      filled: remaining.length ? `已填入 · ${remaining.length} 个话题待核对` : '已填入 · 待核对',
+      occupied: '已有稿件 · 请核对',
+      missing: '编辑器待核对',
+      unverified: '填写结果待核对'
+    };
+    status.textContent = article?.filling ? '正在填入稿件…' : statuses[article?.fillStatus] || '';
+    status.title = remaining.map(topic => `#${topic}`).join(' ');
+    fill.disabled = !article || working || activeTab.loading || Boolean(activeTab.error);
+    $('article-copy-title').disabled = !article || working;
+    $('article-copy-body').disabled = !article || working;
+    $('article-copy-topics').disabled = !article || working;
+    $('article-copy-topics').hidden = !remaining.length;
+    fill.setAttribute('aria-busy', String(Boolean(working)));
   }
 
   async function runEditorAction(field) {
@@ -133,12 +146,12 @@ window.createPublishingController = ({ call, notify, element, button, createProf
     try {
       if (field) {
         await call('copyArticle', id, field);
-        notify(field === 'title' ? '已复制标题' : '已复制正文');
+        notify({ title: '已复制标题', body: '已复制正文', topics: '已复制待核对的话题' }[field]);
         return;
       }
       const status = await call('fillArticle', id);
       const messages = {
-        filled: '标题和正文已填入，请在百家号核对内容并确认发布。',
+        filled: '稿件已填入，请在百家号核对内容并确认发布。',
         occupied: '创作页已有内容。请保留现有稿件，或使用复制按钮手动填写。',
         'wrong-page': '请先登录百家号并打开空白图文创作页，再填入文章。',
         missing: '暂未识别到百家号编辑器。你可以复制标题和正文手动填写。',
@@ -152,6 +165,7 @@ window.createPublishingController = ({ call, notify, element, button, createProf
   fill.addEventListener('click', () => runEditorAction());
   $('article-copy-title').addEventListener('click', () => runEditorAction('title'));
   $('article-copy-body').addEventListener('click', () => runEditorAction('body'));
+  $('article-copy-topics').addEventListener('click', () => runEditorAction('topics'));
 
   return {
     render(page, nextProfiles, tab) {

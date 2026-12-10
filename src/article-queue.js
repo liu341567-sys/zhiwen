@@ -3,16 +3,14 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-
-const TITLE_LIMIT = 30;
-const BODY_LIMIT = 40000;
+const { TITLE_LIMIT, BODY_LIMIT, normalizeTopics } = require('./article-metadata');
 
 function articleText(input) {
   const title = typeof input?.title === 'string' ? input.title.trim() : '';
   const body = typeof input?.body === 'string' ? input.body.replace(/\r\n?/g, '\n').trim() : '';
   if (!title || title.length > TITLE_LIMIT || /[\r\n]/.test(title)) throw new Error('请输入 1–30 字的单行标题。');
   if (!body || body.length > BODY_LIMIT) throw new Error('请输入 1–40000 字的正文。');
-  return { title, body };
+  return { title, body, topics: normalizeTopics(input.topics) };
 }
 
 class ArticleQueue {
@@ -70,9 +68,9 @@ class ArticleQueue {
   }
 
   task(id) {
-    for (const { title, body, tasks } of this.read()) {
+    for (const { title, body, topics, tasks } of this.read()) {
       const task = tasks.find(item => item.id === id);
-      if (task) return { ...task, title, body };
+      if (task) return { ...task, title, body, topics: normalizeTopics(topics) };
     }
     throw new Error('找不到这条文章任务。');
   }

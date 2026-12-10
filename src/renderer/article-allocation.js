@@ -4,6 +4,9 @@ window.createArticleAllocation = ({ element, button, createProfile, commitBatch 
   const $ = id => document.getElementById(id);
   const title = $('article-title');
   const body = $('article-body');
+  const topics = $('article-topics');
+  const files = $('article-files');
+  const { analyzeArticle, normalizeTopics, BODY_LIMIT } = window.articleMetadata;
   const profileList = $('article-profiles');
   const mode = $('article-distribution');
   const preview = $('article-preview');
@@ -11,11 +14,15 @@ window.createArticleAllocation = ({ element, button, createProfile, commitBatch 
   const drafts = [];
   let profiles = new Map();
   let editing = -1;
+  let titleEdited = false;
+  let topicsEdited = false;
+  let analysisTimer;
   let plan = null;
   let busy = false;
+  let importing = false;
 
   const selected = () => [...profileList.querySelectorAll('input:checked')].map(input => input.value);
-  const hasFormText = () => Boolean(title.value.trim() || body.value.trim());
+  const hasFormText = () => Boolean(title.value.trim() || body.value.trim() || topics.value.trim());
   const validPlan = () => plan && plan.assignments.every(ids => ids.length && ids.every(id => profiles.has(id)));
 
   function status(id, message, error = false) {
@@ -26,16 +33,21 @@ window.createArticleAllocation = ({ element, button, createProfile, commitBatch 
   }
 
   function syncControls() {
-    preview.disabled = busy || !drafts.length || !selected().length;
-    confirm.disabled = busy || !validPlan();
-    $('article-add').disabled = busy;
+    const working = busy || importing;
+    preview.disabled = working || !drafts.length || !selected().length;
+    confirm.disabled = working || !validPlan();
+    $('article-add').disabled = working;
+    $('article-import').disabled = working;
     for (const control of document.querySelectorAll('#article-form input, #article-form textarea, #article-edit-cancel, #article-draft-list button, #article-profiles input, #article-plan-rows select, #article-plan-rows input, #article-distribution')) {
-      control.disabled = busy || control.dataset.unavailable === 'true';
+      control.disabled = working || control.dataset.unavailable === 'true';
     }
   }
 
   function resetForm() {
     editing = -1;
+    titleEdited = false;
+    topicsEdited = false;
+    clearTimeout(analysisTimer);
     $('article-form').reset();
     $('article-add-label').textContent = '加入待分配稿件';
     $('article-edit-cancel').hidden = true;
@@ -53,8 +65,11 @@ window.createArticleAllocation = ({ element, button, createProfile, commitBatch 
           return;
         }
         editing = index;
+        titleEdited = true;
+        topicsEdited = true;
         title.value = draft.title;
         body.value = draft.body;
+        topics.value = draft.topics.join('、');
         $('article-add-label').textContent = '保存修改';
         $('article-edit-cancel').hidden = false;
         status('article-draft-status', '');
@@ -69,7 +84,10 @@ window.createArticleAllocation = ({ element, button, createProfile, commitBatch 
       });
       edit.setAttribute('aria-label', `编辑稿件 ${draft.title}`);
       remove.setAttribute('aria-label', `移出稿件 ${draft.title}`);
-      content.append(element('span', 'article-draft-title', draft.title), edit, remove);
+      const details = element('div', 'article-draft-title');
+      details.append(element('div', '', draft.title));
+      if (draft.topics.length) details.append(element('div', 'home-panel-caption', draft.topics.map(topic => `#${topic}`).join(' ')));
+      content.append(details, edit, remove);
       item.append(content);
       return item;
     }));
@@ -148,12 +166,79 @@ window.createArticleAllocation = ({ element, button, createProfile, commitBatch 
     renderPlan();
   }
 
+  function analyzedForm() {
+    const automatic = analyzeArticle(body.value, { title: titleEdited ? title.value.trim() || undefined : undefined });
+    return { ...automatic, topics: topicsEdited ? normalizeTopics(topics.value) : automatic.topics };
+  }
+
+  function updateSuggestions() {
+    const draft = analyzedForm();
+    if (!titleEdited) title.value = draft.title;
+    if (!topicsEdited) topics.value = draft.topics.join('、');
+  }
+
+  function scheduleSuggestions() {
+    clearTimeout(analysisTimer);
+    analysisTimer = setTimeout(updateSuggestions, 100);
+  }
+
+  body.addEventListener('input', scheduleSuggestions);
+  title.addEventListener('input', () => { titleEdited = Boolean(title.value.trim()); scheduleSuggestions(); });
+  topics.addEventListener('input', () => { topicsEdited = true; });
+
+  async function importDrafts(event) {
+    const selectedFiles = [...event.currentTarget.files];
+    files.value = '';
+    if (busy || importing || !selectedFiles.length) return;
+    if (drafts.length + selectedFiles.length > 100) {
+      status('article-draft-status', '一批最多准备 100 篇稿件，请减少导入数量。', true);
+      return;
+    }
+    importing = true;
+    syncControls();
+    const rejected = [];
+    const imported = [];
+    for (const file of selectedFiles) {
+      try {
+        if (!/\.(?:md|markdown|txt)$/i.test(file.name) || file.size > 512 * 1024) throw new Error('需要 512 KB 以内的 Markdown 或 TXT');
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        let text;
+        if (bytes[0] === 0xff && bytes[1] === 0xfe) text = new TextDecoder('utf-16le', { fatal: true }).decode(bytes);
+        else if (bytes[0] === 0xfe && bytes[1] === 0xff) text = new TextDecoder('utf-16be', { fatal: true }).decode(bytes);
+        else {
+          try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+          catch { text = new TextDecoder('gb18030', { fatal: true }).decode(bytes); }
+        }
+        const draft = analyzeArticle(text, { filename: file.name });
+        if (!draft.body || !draft.title || text.includes('\0')) throw new Error('缺少可读取的稿件内容');
+        if (draft.body.length > BODY_LIMIT) throw new Error('正文超过 40000 字');
+        imported.push(draft);
+      } catch (error) { rejected.push(`${file.name}（${error.message || '无法读取'}）`); }
+    }
+    importing = false;
+    if (imported.length) {
+      drafts.push(...imported);
+      invalidatePlan();
+      renderDrafts();
+    }
+    const details = rejected.length ? `。${rejected.length} 份未导入：${rejected.slice(0, 3).join('、')}${rejected.length > 3 ? '等' : ''}` : '';
+    status('article-draft-status', `已导入 ${imported.length} 篇稿件${details}`, Boolean(rejected.length));
+    syncControls();
+  }
+
+  $('article-import').addEventListener('click', () => files.click());
+  files.addEventListener('change', importDrafts);
+
   $('article-form').addEventListener('submit', event => {
     event.preventDefault();
     if (busy) return;
-    const draft = { title: title.value.trim(), body: body.value.trim() };
+    const draft = analyzedForm();
     if (!draft.title || !draft.body) {
-      status('article-draft-status', '请填写标题和正文。', true);
+      status('article-draft-status', '请粘贴完整稿件。无法提取标题时，可在标题栏补充。', true);
+      return;
+    }
+    if (draft.body.length > BODY_LIMIT) {
+      status('article-draft-status', '正文最多 40000 字。', true);
       return;
     }
     if (editing < 0 && drafts.length >= 100) {

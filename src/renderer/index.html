@@ -7,6 +7,7 @@
     <title>栖页 · 多账号浏览器</title>
     <link rel="stylesheet" href="./styles.css" />
     <script src="./navigation.js" defer></script>
+    <script src="../article-metadata.js" defer></script>
     <script src="./article-allocation.js" defer></script>
     <script src="./publishing.js" defer></script>
     <script src="./app.js" defer></script>
@@ -83,13 +84,18 @@
               <section class="home-panel publishing-panel" aria-labelledby="article-editor-title">
                 <header class="home-panel-heading"><img class="publishing-platform-icon" src="../assets/platforms/baijiahao.png" alt="" /><h2 id="article-editor-title">准备文章</h2></header>
                 <form id="article-form">
-                  <label class="form-field">标题<input id="article-title" type="text" maxlength="30" placeholder="最多 30 字" required /></label>
-                  <label class="form-field">正文<textarea id="article-body" maxlength="40000" rows="7" placeholder="输入或粘贴文章正文" required></textarea></label>
+                  <label class="form-field">稿件<textarea id="article-body" maxlength="80000" rows="7" placeholder="可直接粘贴整篇稿件，自动读取标题和话题" required></textarea></label>
+                  <label class="form-field">标题<input id="article-title" type="text" maxlength="30" placeholder="根据稿件生成，可编辑" /></label>
+                  <label class="form-field">话题<input id="article-topics" type="text" maxlength="170" placeholder="自动读取或推荐，可编辑" /></label>
                   <div class="article-form-actions">
                     <button id="article-add" class="button button-secondary" type="submit"><span data-icon="plus"></span><span id="article-add-label">加入待分配稿件</span></button>
                     <button id="article-edit-cancel" class="text-button" type="button" hidden>取消修改</button>
                   </div>
                 </form>
+                <div class="article-import-actions">
+                  <input id="article-files" type="file" accept=".md,.markdown,.txt" multiple hidden />
+                  <button id="article-import" class="text-button" type="button">批量导入 Markdown / TXT</button>
+                </div>
                 <p id="article-draft-status" class="publishing-status" role="status" hidden></p>
                 <div class="article-drafts" id="article-drafts" hidden>
                   <h3 id="article-drafts-title">待分配稿件</h3>
@@ -188,10 +194,11 @@
                   <button id="active-settings" class="icon-button" type="button" title="编辑当前环境" aria-label="编辑当前环境" disabled><span data-icon="sliders"></span></button>
                 </div>
                 <div id="article-toolbar" class="article-toolbar" hidden>
-                  <span id="article-toolbar-title" class="article-toolbar-title"></span>
+                  <div class="article-toolbar-title"><span id="article-toolbar-title"></span><span id="article-toolbar-status" role="status"></span></div>
                   <button id="article-fill" class="button button-primary" type="button">填入文章</button>
                   <button id="article-copy-title" class="text-button" type="button">复制标题</button>
                   <button id="article-copy-body" class="text-button" type="button">复制正文</button>
+                  <button id="article-copy-topics" class="text-button" type="button" hidden>复制话题</button>
                 </div>
                 <div id="browser-loading" class="browser-loading" hidden></div>
               </div>

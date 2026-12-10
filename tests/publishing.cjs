@@ -16,6 +16,30 @@ const other = store.create({ name: '其他平台', platformId: 'zhihu' });
 const fixtureHtml = `<!doctype html><title>百家号图文测试</title>
   <div class="input-box"><textarea maxlength="30"></textarea></div>
   <div class="edui-editor"><iframe srcdoc="<body class=news-editor-pc contenteditable=true></body>"></iframe></div>
+  <button id="topic-open" type="button">添加话题</button>
+  <div id="topic-dialog" role="dialog" aria-label="添加话题" hidden>
+    <input aria-label="搜索话题" aria-controls="topic-options" />
+    <div id="topic-options" role="listbox" aria-multiselectable="true"></div>
+  </div>
+  <script>
+    document.getElementById('topic-open').onclick = () => { document.getElementById('topic-dialog').hidden = false; };
+    document.querySelector('input').oninput = event => {
+      const topic = event.target.value;
+      const item = document.createElement('div');
+      item.role = 'option';
+      item.ariaSelected = 'false';
+      item.textContent = topic === '科技观察' ? topic : topic + '相关';
+      item.onclick = () => {
+        item.ariaSelected = 'true';
+        const selected = document.createElement('button');
+        selected.type = 'button';
+        selected.ariaLabel = '移除话题 ' + item.textContent;
+        selected.textContent = item.textContent;
+        document.body.append(selected);
+      };
+      document.getElementById('topic-options').replaceChildren(item);
+    };
+  </script>
   <button onclick="window.didSubmit = true">发布</button>`;
 const article = { title: '试点文章', body: '第一段 <b>原始文本</b>\n\n第二段 & 测试' };
 
@@ -38,7 +62,8 @@ async function launch() {
       for (const [index, partition] of partitions.entries()) {
         const own = session.fromPartition(partition);
         await own.cookies.set({ url, name: 'publishing_fixture', value: String(index) });
-        own.protocol.handle('https', request => new Response(request.url === url ? fixtureHtml : '<title>原环境页面</title>', {
+        const editor = index === 1 ? fixtureHtml.replace('</textarea>', '已有草稿</textarea>') : fixtureHtml;
+        own.protocol.handle('https', request => new Response(request.url === url ? editor : '<title>原环境页面</title>', {
           headers: { 'Content-Type': 'text/html; charset=utf-8' }
         }));
       }
@@ -69,7 +94,10 @@ async function stage(shell, draft) {
     assert.deepEqual(await shell.locator('#article-profiles label').allTextContents(), profiles.map(profile => profile.name));
     await assert.rejects(shell.evaluate(({ article, id }) => browserAPI.addArticle({ ...article, profileIds: [id] }), { article, id: other.id }), /请选择百家号环境/);
     const accounts = await shell.locator('#article-profiles input').all();
-    await stage(shell, article);
+    await shell.locator('#article-files').setInputFiles({ name: '稿件.md', mimeType: 'text/markdown',
+      buffer: Buffer.from(`# ${article.title}\n\n${article.body}\n\n话题：科技观察、待匹配话题`) });
+    await shell.locator('#article-draft-list').getByText(article.title, { exact: true }).waitFor();
+    assert.match(await shell.locator('#article-draft-list').textContent(), /#科技观察 #待匹配话题/);
     await accounts[0].check();
     await shell.locator('#article-preview').click();
     assert.match(await shell.locator('#article-plan-summary').textContent(), /1 篇稿件 · 1 条任务/);
@@ -92,19 +120,20 @@ async function stage(shell, draft) {
       await editor.frameLocator('iframe').locator('body').waitFor({ state: 'attached' });
       await shell.waitForFunction(() => !document.querySelector('#article-fill').disabled);
       assert.match(await editor.evaluate(() => document.cookie), new RegExp(`publishing_fixture=${index}(?:;|$)`));
-      assert.equal(await textarea.inputValue(), '');
 
       if (index === 1) {
-        await textarea.fill('已有草稿');
         assert.equal(await shell.evaluate(async () => {
           const state = await browserAPI.getState();
           return browserAPI.fillArticle(state.openTabs.find(tab => tab.id === state.activeId).article.id);
         }), 'occupied');
         assert.equal(await textarea.inputValue(), '已有草稿');
         await textarea.clear();
+        await shell.locator('#article-fill').click();
       }
-      await shell.locator('#article-fill').click();
       await editor.waitForFunction(title => document.querySelector('textarea').value === title, article.title);
+      await editor.getByRole('button', { name: '移除话题 科技观察' }).waitFor();
+      assert.equal(await editor.getByRole('button', { name: '移除话题 待匹配话题相关' }).count(), 0);
+      await shell.waitForFunction(() => document.querySelector('#article-toolbar-status').textContent === '已填入 · 1 个话题待核对');
       assert.equal(await editor.frameLocator('iframe').locator('body').innerText(), article.body);
       assert.equal(await editor.frameLocator('iframe').locator('b').count(), 0);
       assert.equal(await editor.evaluate(() => window.didSubmit), undefined);
@@ -128,7 +157,11 @@ async function stage(shell, draft) {
 
     await shell.locator(publishing).click();
     const batch = ['甲稿', '乙稿', '丙稿'];
-    for (const title of batch) await stage(shell, { ...article, title });
+    await shell.locator('#article-body').fill('# 甲稿\n\n直接粘贴的正文。\n\n话题：创作经验');
+    await shell.waitForFunction(() => document.querySelector('#article-title').value === '甲稿');
+    assert.equal(await shell.locator('#article-topics').inputValue(), '创作经验');
+    await shell.locator('#article-add').click();
+    for (const title of batch.slice(1)) await stage(shell, { ...article, title });
     await shell.locator('#article-distribution').selectOption('sequence');
     await accounts[1].uncheck();
     await shell.locator('#article-preview').click();

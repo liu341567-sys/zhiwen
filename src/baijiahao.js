@@ -60,4 +60,77 @@ async function prefillBaijiahao(wc, { title, body }) {
   finally { clearTimeout(timer); }
 }
 
-module.exports = { EDITOR_URL, isBaijiahaoProfile, prefillBaijiahao };
+function topicStep({ action, topic, requiredUrl, expiresAt }) {
+  if (location.href !== requiredUrl || Date.now() > expiresAt) return false;
+  const visible = node => node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible';
+  const unique = nodes => nodes.length === 1 ? nodes[0] : null;
+  const normalized = text => text.normalize('NFKC').replace(/^#+|#+$/g, '').trim();
+  const name = node => normalized(node.getAttribute('aria-label') || node.textContent);
+  const field = unique([...document.querySelectorAll('input[aria-label="搜索话题"], input[placeholder="搜索话题"]')]
+    .filter(input => visible(input) && !input.disabled && !input.readOnly));
+  const combobox = field?.closest('[role="combobox"]');
+  const controls = field?.getAttribute('aria-controls') || combobox?.getAttribute('aria-controls');
+  const listbox = controls ? document.getElementById(controls) :
+    unique([...field?.closest('[role="dialog"]')?.querySelectorAll('[role="listbox"]') || []].filter(visible));
+  const options = listbox?.matches('[role="listbox"]') && visible(listbox)
+    ? [...listbox.querySelectorAll('[role="option"]')].filter(visible) : [];
+  const match = unique(options.filter(option => name(option) === normalized(topic)));
+  const selected = match?.getAttribute('aria-selected') === 'true' || [...document.querySelectorAll('button[aria-label], [role="button"][aria-label]')]
+    .some(node => visible(node) && name(node) === `移除话题 ${normalized(topic)}`);
+
+  if (action === 'verify') return selected;
+  if (action === 'choose' && selected) return true;
+  if (action === 'open') {
+    if (field) return true;
+    const opener = unique([...document.querySelectorAll('button[type="button"], [role="button"]:not(button)')]
+      .filter(node => visible(node) && !node.disabled && node.getAttribute('aria-disabled') !== 'true' && /^(添加|选择)话题$/.test(name(node))));
+    if (!opener) return false;
+    opener.click();
+    return true;
+  }
+  if (action === 'search' && field) {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, topic);
+    field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: topic }));
+    return true;
+  }
+  if (action === 'choose' && match && !selected && match.getAttribute('aria-disabled') !== 'true') {
+    if (listbox.getAttribute('aria-multiselectable') !== 'true' && options.some(option => option.getAttribute('aria-selected') === 'true')) return false;
+    match.click();
+    return true;
+  }
+  return false;
+}
+
+async function matchBaijiahaoTopics(wc, topics, isActive) {
+  const verified = [];
+  const deadline = Date.now() + 4200;
+  const available = () => isActive() && !wc.isDestroyed() && wc.getURL() === EDITOR_URL && Date.now() < deadline;
+  const step = async (action, topic) => {
+    if (!available()) return false;
+    const input = { action, topic, requiredUrl: EDITOR_URL, expiresAt: Math.min(deadline, Date.now() + 400) };
+    let timer;
+    try {
+      return await Promise.race([
+        wc.executeJavaScriptInIsolatedWorld(1002, [{ code: `(${topicStep})(${JSON.stringify(input)})` }]),
+        new Promise(resolve => { timer = setTimeout(() => resolve(false), 400); })
+      ]);
+    } catch { return false; }
+    finally { clearTimeout(timer); }
+  };
+  const wait = async (action, topic) => {
+    const until = Date.now() + 650;
+    while (available() && Date.now() < until) {
+      if (await step(action, topic)) return true;
+      await new Promise(resolve => setTimeout(resolve, 70));
+    }
+    return false;
+  };
+  for (const topic of topics) {
+    if (await step('verify', topic)) { verified.push(topic); continue; }
+    if (!await step('open', topic)) break;
+    if (await wait('search', topic) && await wait('choose', topic) && await wait('verify', topic)) verified.push(topic);
+  }
+  return verified;
+}
+
+module.exports = { EDITOR_URL, isBaijiahaoProfile, prefillBaijiahao, matchBaijiahaoTopics };
