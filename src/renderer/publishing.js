@@ -2,10 +2,7 @@
 
 window.createPublishingController = ({ call, notify, element, button, createProfile }) => {
   const $ = id => document.getElementById(id);
-  const form = $('article-form');
-  const profileList = $('article-profiles');
   const queue = $('article-queue');
-  const add = $('article-add');
   const fill = $('article-fill');
   let profiles = [];
   let profileKey;
@@ -15,17 +12,23 @@ window.createPublishingController = ({ call, notify, element, button, createProf
   let loading = false;
   let queueBusy = false;
   let editorBusy = false;
+  const allocation = window.createArticleAllocation({ element, button, createProfile, commitBatch: batch => runQueueAction(async () => {
+    const result = await call('addArticleBatch', batch);
+    const tasks = batch.entries.reduce((sum, entry) => sum + entry.profileIds.length, 0);
+    setStatus(`已加入 ${batch.entries.length} 篇稿件，共 ${tasks} 条任务。`);
+    return result;
+  }, 'article-plan-status') });
 
-  function setStatus(message, error = false) {
-    const status = $('article-status');
+  function setStatus(message, error = false, id = 'article-status') {
+    const status = $(id);
     status.hidden = !message;
     status.textContent = message;
     status.classList.toggle('is-error', error);
   }
 
   function syncQueueControls() {
-    add.disabled = loading || queueBusy || !profileList.querySelector('input:checked');
-    for (const control of queue.querySelectorAll('button')) {
+    allocation.setBusy(loading || queueBusy);
+    for (const control of queue.querySelectorAll('button, select')) {
       control.disabled = loading || queueBusy || control.dataset.unavailable === 'true';
     }
   }
@@ -45,11 +48,36 @@ window.createPublishingController = ({ call, notify, element, button, createProf
         const row = element('li', 'article-target');
         const caption = element('div', 'article-target-caption');
         caption.append(element('strong', '', name || task.profileName),
-          element('span', 'article-target-status', name ? (task.prepared ? '已预填 · 待核对' : '待处理') : '环境已删除'));
-        const open = button('button button-secondary article-open', '打开创作页', () => runQueueAction(() => call('openArticle', task.id)));
-        open.setAttribute('aria-label', `打开 ${name || task.profileName} 的创作页`);
-        if (!name) open.dataset.unavailable = 'true';
-        row.append(caption, open);
+          element('span', 'article-target-status', name ? (task.prepared ? '已预填 · 待核对' : '待处理') : '环境已删除 · 待重新分配'));
+        row.append(caption);
+        if (name) {
+          const open = button('button button-secondary article-open', '打开创作页', () => runQueueAction(() => call('openArticle', task.id)));
+          open.setAttribute('aria-label', `打开 ${name} 的创作页`);
+          row.append(open);
+        } else {
+          const existing = new Set(article.tasks.map(item => item.profileId));
+          const choices = profiles.filter(profile => !existing.has(profile.id));
+          if (choices.length) {
+            const controls = element('div', 'article-reassign');
+            const picker = element('select', 'article-target-select');
+            picker.setAttribute('aria-label', `为 ${article.title} 选择新的账号`);
+            const placeholder = element('option', '', '选择新账号');
+            placeholder.value = '';
+            picker.append(placeholder, ...choices.map(profile => {
+              const option = element('option', '', profile.name);
+              option.value = profile.id;
+              return option;
+            }));
+            const reassign = button('button button-secondary article-open', '重新分配', () => runQueueAction(() => call('reassignArticle', task.id, picker.value)));
+            reassign.dataset.unavailable = 'true';
+            picker.addEventListener('change', () => {
+              reassign.dataset.unavailable = String(!picker.value);
+              syncQueueControls();
+            });
+            controls.append(picker, reassign);
+            row.append(controls);
+          }
+        }
         targets.append(row);
       }
       card.append(heading, targets);
@@ -58,9 +86,9 @@ window.createPublishingController = ({ call, notify, element, button, createProf
     syncQueueControls();
   }
 
-  async function runQueueAction(action) {
-    if (queueBusy || loading) return;
-    setStatus('');
+  async function runQueueAction(action, statusId) {
+    if (queueBusy || loading) return false;
+    setStatus('', false, statusId);
     queueBusy = true;
     syncQueueControls();
     try {
@@ -69,7 +97,8 @@ window.createPublishingController = ({ call, notify, element, button, createProf
         articles = result;
         renderQueue();
       }
-    } catch (error) { setStatus(error.message || '操作未能完成，请重试。', true); }
+      return true;
+    } catch (error) { setStatus(error.message || '操作未能完成，请重试。', true, statusId); return false; }
     finally { queueBusy = false; syncQueueControls(); }
   }
 
@@ -120,22 +149,6 @@ window.createPublishingController = ({ call, notify, element, button, createProf
     finally { editorBusy = false; syncEditorControls(); }
   }
 
-  form.addEventListener('submit', event => {
-    event.preventDefault();
-    const title = $('article-title');
-    const body = $('article-body');
-    const profileIds = [...profileList.querySelectorAll('input:checked')].map(input => input.value);
-    runQueueAction(async () => {
-      const result = await call('addArticle', { title: title.value, body: body.value, profileIds });
-      title.value = '';
-      body.value = '';
-      title.focus();
-      setStatus(`已为 ${profileIds.length} 个百家号环境添加任务。`);
-      return result;
-    });
-  });
-  profileList.addEventListener('change', syncQueueControls);
-  $('article-create-profile').addEventListener('click', createProfile);
   fill.addEventListener('click', () => runEditorAction());
   $('article-copy-title').addEventListener('click', () => runEditorAction('title'));
   $('article-copy-body').addEventListener('click', () => runEditorAction('body'));
@@ -149,19 +162,9 @@ window.createPublishingController = ({ call, notify, element, button, createProf
       if (page !== 'publishing') return;
       const nextKey = JSON.stringify(nextProfiles);
       if (profileKey !== nextKey) {
-        const selected = new Set([...profileList.querySelectorAll('input:checked')].map(input => input.value));
         profileKey = nextKey;
         profiles = nextProfiles;
-        profileList.replaceChildren(...profiles.map(({ id, name }) => {
-          const label = element('label', 'article-profile');
-          const input = element('input');
-          input.type = 'checkbox';
-          input.value = id;
-          input.checked = selected.has(id);
-          label.append(input, element('span', '', name));
-          return label;
-        }));
-        $('article-no-profiles').hidden = profiles.length > 0;
+        allocation.setProfiles(profiles);
         renderQueue();
       }
       if (entered) loadQueue();

@@ -437,6 +437,15 @@ function activeArticle(id) {
   return { entry, task: articleQueue.task(id) };
 }
 
+function articleProfilesFor(ids) {
+  if (!Array.isArray(ids) || !ids.length || ids.length > 50 || new Set(ids).size !== ids.length) {
+    throw new Error('每篇稿件需分配给 1–50 个不同的百家号环境。');
+  }
+  const profiles = ids.map(id => store.get(id));
+  if (!profiles.every(isBaijiahaoProfile)) throw new Error('请选择百家号环境。');
+  return profiles;
+}
+
 function registerIPC() {
   const managerRequest = event => {
     if (quitting || !mainWindow || event.sender !== mainWindow.webContents ||
@@ -510,7 +519,8 @@ function registerIPC() {
     finally { event.returnValue = true; }
   });
   const serialized = new Set(['create', 'update', 'move', 'open', 'close', 'delete', 'overview', 'workspace', 'navigate', 'back', 'forward', 'reload',
-    'toggle-popup', 'diagnostics-start', 'diagnostics-stop', 'diagnostics-save', 'article-add', 'article-open', 'article-fill', 'article-remove']);
+    'toggle-popup', 'diagnostics-start', 'diagnostics-stop', 'diagnostics-save', 'article-add', 'article-add-batch',
+    'article-reassign', 'article-open', 'article-fill', 'article-remove']);
   const handle = (name, action) => ipcMain.handle(`browser:${name}`, async (event, ...args) => {
     if (quitting || !mainWindow || event.sender !== mainWindow.webContents ||
         event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error('此页面无权管理环境');
@@ -586,14 +596,20 @@ function registerIPC() {
     landingPage = 'environment';
   });
   handle('article-list', () => articleQueue.list());
-  handle('article-add', input => {
-    const ids = input?.profileIds;
-    if (!Array.isArray(ids) || !ids.length || ids.length > 50 || new Set(ids).size !== ids.length) {
-      throw new Error('请选择 1–50 个不同的百家号环境。');
+  handle('article-add', input => articleQueue.add(input, articleProfilesFor(input?.profileIds)));
+  handle('article-add-batch', batch => {
+    const { id, entries } = batch || {};
+    if (typeof id !== 'string' || !id.trim() || id.length > 64) throw new Error('无效的分配批次。');
+    if (!Array.isArray(entries) || !entries.length || entries.length > 100) throw new Error('请选择 1–100 篇稿件。');
+    return articleQueue.addBatch(entries.map(input => ({ input, profiles: articleProfilesFor(input?.profileIds) })), id);
+  });
+  handle('article-reassign', (id, profileId) => {
+    const task = articleQueue.task(id);
+    if (store.getState().profiles.some(profile => profile.id === task.profileId)) {
+      throw new Error('原环境仍可使用，请按照已确认的分配处理。');
     }
-    const profiles = ids.map(id => store.get(id));
-    if (!profiles.every(isBaijiahaoProfile)) throw new Error('请选择百家号环境。');
-    return articleQueue.add(input, profiles);
+    const [profile] = articleProfilesFor([profileId]);
+    return articleQueue.reassign(id, profile);
   });
   handle('article-open', async id => {
     const task = articleQueue.task(id);

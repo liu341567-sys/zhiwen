@@ -54,11 +54,18 @@ class ArticleQueue {
   }
 
   add(input, profiles) {
-    const article = articleText(input);
+    return this.addBatch([{ input, profiles }]);
+  }
+
+  addBatch(entries, batchId) {
     const articles = this.read();
-    if (articles.length >= 100) throw new Error('本机队列最多保留 100 篇文章，请先移除已经处理的稿件。');
-    const tasks = profiles.map(({ id, name }) => ({ id: randomUUID(), profileId: id, profileName: name, prepared: false }));
-    this.write([{ id: randomUUID(), ...article, tasks }, ...articles]);
+    if (batchId && articles.some(article => article.batchId === batchId)) return this.list();
+    if (articles.length + entries.length > 100) throw new Error('本机队列最多保留 100 篇文章，请先移除已经处理的稿件。');
+    const batch = entries.map(({ input, profiles }) => ({
+      id: randomUUID(), ...(batchId && { batchId }), ...articleText(input),
+      tasks: profiles.map(({ id, name }) => ({ id: randomUUID(), profileId: id, profileName: name, prepared: false }))
+    }));
+    this.write([...batch, ...articles]);
     return this.list();
   }
 
@@ -75,6 +82,21 @@ class ArticleQueue {
     this.write(this.read().map(article => ({ ...article,
       tasks: article.tasks.map(task => task.id === id ? { ...task, prepared: true } : task)
     })));
+  }
+
+  reassign(id, profile) {
+    this.task(id);
+    const articles = this.read().map(article => {
+      if (!article.tasks.some(task => task.id === id)) return article;
+      if (article.tasks.some(task => task.id !== id && task.profileId === profile.id)) {
+        throw new Error('这篇稿件已经分配给该环境。');
+      }
+      return { ...article, tasks: article.tasks.map(task => task.id === id
+        ? { ...task, profileId: profile.id, profileName: profile.name, prepared: false }
+        : task) };
+    });
+    this.write(articles);
+    return this.list();
   }
 
   remove(id) {

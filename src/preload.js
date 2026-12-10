@@ -15,6 +15,8 @@ contextBridge.exposeInMainWorld('browserAPI', {
   enterWorkspace: () => ipcRenderer.invoke('browser:workspace'),
   listArticles: () => ipcRenderer.invoke('browser:article-list'),
   addArticle: input => ipcRenderer.invoke('browser:article-add', input),
+  addArticleBatch: input => ipcRenderer.invoke('browser:article-add-batch', input),
+  reassignArticle: (id, profileId) => ipcRenderer.invoke('browser:article-reassign', id, profileId),
   openArticle: id => ipcRenderer.invoke('browser:article-open', id),
   fillArticle: id => ipcRenderer.invoke('browser:article-fill', id),
   copyArticle: (id, field) => ipcRenderer.invoke('browser:article-copy', id, field),

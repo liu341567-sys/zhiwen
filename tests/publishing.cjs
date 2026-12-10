@@ -52,6 +52,12 @@ async function launch() {
   }
 }
 
+async function stage(shell, draft) {
+  await shell.locator('#article-title').fill(draft.title);
+  await shell.locator('#article-body').fill(draft.body);
+  await shell.locator('#article-add').click();
+}
+
 (async () => {
   let { app, shell } = await launch();
   try {
@@ -62,10 +68,17 @@ async function launch() {
     assert.equal(await shell.locator('#secondary-sidebar').isVisible(), false);
     assert.deepEqual(await shell.locator('#article-profiles label').allTextContents(), profiles.map(profile => profile.name));
     await assert.rejects(shell.evaluate(({ article, id }) => browserAPI.addArticle({ ...article, profileIds: [id] }), { article, id: other.id }), /请选择百家号环境/);
-    await shell.locator('#article-title').fill(article.title);
-    await shell.locator('#article-body').fill(article.body);
-    for (const input of await shell.locator('#article-profiles input').all()) await input.check();
-    await shell.locator('#article-add').click();
+    const accounts = await shell.locator('#article-profiles input').all();
+    await stage(shell, article);
+    await accounts[0].check();
+    await shell.locator('#article-preview').click();
+    assert.match(await shell.locator('#article-plan-summary').textContent(), /1 篇稿件 · 1 条任务/);
+    await accounts[1].check();
+    assert.equal(await shell.locator('#article-plan').isVisible(), false);
+    await shell.locator('#article-distribution').selectOption('all');
+    await shell.locator('#article-preview').click();
+    assert.match(await shell.locator('#article-plan-summary').textContent(), /1 篇稿件 · 2 条任务/);
+    await shell.locator('#article-confirm').click();
     await shell.locator('.article-target').last().waitFor();
     assert.equal(await shell.locator('.article-target').count(), 2);
 
@@ -112,14 +125,43 @@ async function launch() {
     await shell.locator('#temporary-page-button').click();
     await shell.locator('#article-toolbar').waitFor({ state: 'hidden' });
     assert.equal((await shell.evaluate(() => browserAPI.getState())).openTabs.find(tab => tab.id === profiles[0].id).popupActive, false);
+
+    await shell.locator(publishing).click();
+    const batch = ['甲稿', '乙稿', '丙稿'];
+    for (const title of batch) await stage(shell, { ...article, title });
+    await shell.locator('#article-distribution').selectOption('sequence');
+    await accounts[1].uncheck();
+    await shell.locator('#article-preview').click();
+    const plan = shell.locator('#article-plan-rows select');
+    const plannedIds = () => plan.evaluateAll(selects => selects.map(select => select.value));
+    const [first, second] = profiles.map(profile => profile.id);
+    assert.deepEqual(await plannedIds(), [first, first, first]);
+    await accounts[1].check();
+    await shell.locator('#article-preview').click();
+    assert.deepEqual(await plannedIds(), [first, second, first]);
+    await plan.last().selectOption(second);
+    assert.match(await shell.locator('#article-plan-counts').textContent(), /百家号甲 1 篇 · 百家号乙 2 篇/);
+    await shell.locator('#article-confirm').click();
+    await shell.locator('#article-queue h3').first().waitFor();
+    await shell.waitForFunction(() => document.querySelectorAll('#article-queue h3').length === 4);
+    assert.deepEqual(await shell.locator('#article-queue h3').allTextContents(), [...batch, article.title]);
+    assert.deepEqual(await shell.locator('#article-queue > li').evaluateAll(rows => rows.slice(0, 3).map(row => row.querySelector('.article-target strong').textContent)),
+      ['百家号甲', '百家号乙', '百家号乙']);
+
     for (const { id } of profiles) await shell.evaluate(id => browserAPI.closeProfile(id), id);
     await app.close();
     app = null;
     ({ app, shell } = await launch());
     await shell.locator(publishing).click();
-    await shell.locator('.article-queue-item').waitFor();
+    await shell.locator('.article-queue-item').first().waitFor();
     assert.equal(await shell.getByText('已预填 · 待核对', { exact: true }).count(), 2);
-    console.log('Baijiahao article queue, isolated sessions, blank-editor guard, literal text and restart recovery passed.');
+    await shell.evaluate(id => browserAPI.deleteProfile(id), second);
+    const orphan = shell.locator('.article-queue-item').filter({ has: shell.getByRole('heading', { name: '乙稿', exact: true }) });
+    await orphan.getByText('环境已删除 · 待重新分配').waitFor();
+    await orphan.getByRole('combobox').selectOption(first);
+    await orphan.getByRole('button', { name: '重新分配' }).click();
+    await orphan.getByRole('button', { name: '打开 百家号甲 的创作页' }).waitFor();
+    console.log('Baijiahao assignment modes, manual overrides, orphan reassignment, isolated editors and restart recovery passed.');
   } finally { if (app) await app.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; })
   .finally(() => fs.rmSync(directory, { recursive: true, force: true }));
