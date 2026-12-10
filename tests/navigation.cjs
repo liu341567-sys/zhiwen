@@ -46,6 +46,25 @@ async function run(scale, origin) {
     const environment = () => shell.locator('#environment-navigation');
     const directoryNav = shell.locator('#directory-navigation');
     const railButtons = () => shell.locator('.rail-button').evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().toJSON()));
+    const assertStatusColors = async statusSelector => {
+      const statuses = shell.locator(statusSelector);
+      const color = dot => dot.evaluate(node => getComputedStyle(node).backgroundColor);
+      assert.equal(await color(statuses.locator('.status-dot:not(.closed)').first()), 'rgb(0, 138, 61)');
+      assert.equal(await color(statuses.locator('.status-dot.closed').first()), 'rgb(139, 150, 164)');
+    };
+    const assertHeroContainsContent = async () => {
+      const clippedContent = await shell.locator('.home-heading').evaluate(heading => {
+        const bounds = heading.getBoundingClientRect();
+        const content = heading.querySelectorAll('.home-product-name, h1, p, .home-benefits li, .home-actions button');
+        return [...content].filter(node => {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          return [node.getBoundingClientRect(), ...range.getClientRects()].some(rect =>
+            rect.width > 0 && rect.height > 0 && (rect.left < bounds.left || rect.right > bounds.right || rect.top < bounds.top || rect.bottom > bounds.bottom));
+        }).map(node => node.textContent.trim());
+      });
+      assert.deepEqual(clippedContent, []);
+    };
     const layout = () => shell.evaluate(() => {
       const r = n => { const b = n.getBoundingClientRect(); return { x: b.x, y: b.y, width: b.width, height: b.height }; };
       return { main: r(document.querySelector('.main-panel')), rail: r(document.querySelector('.global-navigation')),
@@ -69,6 +88,7 @@ async function run(scale, origin) {
     await account.evaluate(() => { localStorage.setItem('navigation-data', 'retained'); document.cookie = 'navigation=retained;Path=/'; });
     await waitRail(64);
     await until(() => identity().then(v => v[0].bounds.x === 304 && v[0].visible), 'initial compact native viewport');
+    await assertStatusColors('#profile-list .profile-meta');
     const baseNative = await identity();
     await shell.locator('#profile-list').evaluate(n => n.scrollTop = 1800);
     await pause(150);
@@ -158,10 +178,16 @@ async function run(scale, origin) {
     assert.equal(await previews.first().locator('.home-environment-name').textContent(), '导航账号31');
     assert.equal(await previews.first().locator('.home-environment-status').textContent(), '已打开');
     assert.equal(await previews.locator('button').count(), 0);
-    await shell.locator('#home-hero-art img').evaluate(image => image.decode());
+    await assertStatusColors('#home-environments .home-environment-status');
+    await assertHeroContainsContent();
+    const imageSize = await shell.locator('#home-hero-art img').evaluate(async image => {
+      await image.decode();
+      return [image.naturalWidth, image.naturalHeight];
+    });
+    assert.deepEqual(imageSize, [2172, 724]);
     const motion = () => shell.locator('#home-hero-art').evaluate(node => node.getAnimations({ subtree: true })
       .map(animation => ({ state: animation.playState, loops: animation.effect.getTiming().iterations === Infinity })));
-    const hasMotion = status => motion().then(items => items.length === 2 && items.every(item => item.state === status && item.loops));
+    const hasMotion = status => motion().then(items => items.length > 0 && items.every(item => item.state === status && item.loops));
     const motionToggle = shell.locator('#home-motion-toggle');
     await shell.emulateMedia({ reducedMotion: 'no-preference' });
     await until(() => hasMotion('running'), 'session artwork loops');
@@ -238,6 +264,7 @@ async function run(scale, origin) {
     await directoryNav.click();
     await shell.locator('#overview-view').waitFor({ state: 'visible' });
     assert.equal(await directoryNav.getAttribute('aria-current'), 'page');
+    await assertStatusColors('#profile-cards .card-status');
     assert.equal((await state()).activeId, null);
     assert.equal(await shell.locator('#tab-bar button').count(), 2);
     await settings.click();
@@ -302,6 +329,10 @@ async function run(scale, origin) {
     assert.ok(Math.abs(narrowLayout.sidebar.width - 198) < 1);
     assert.ok(Math.abs(narrowLayout.main.width - 338) < 1);
     check(`navigation-${scale}: a narrow window keeps the reduced-width directory and compact main navigation`, () => assert.ok(true));
+    await shell.locator('#home-navigation').click();
+    await shell.locator('#home-view').waitFor({ state: 'visible' });
+    await assertHeroContainsContent();
+    check(`navigation-${scale}: all hero copy and actions stay inside the banner at 600 pixels`, () => assert.ok(true));
     return { scale, actualDpr: await shell.evaluate(() => devicePixelRatio), workArea: area, checks: checks - before, fixtureProfiles: 50 };
   } finally { if (app) await app.close(); fs.rmSync(directory, { recursive: true, force: true }); }
 }
