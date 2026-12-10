@@ -20,6 +20,8 @@
   const iconPaths = {
     plus: ['M12 5v14M5 12h14'],
     home: ['m3 10 9-7 9 7v10h-6v-6H9v6H3Z'],
+    send: ['m22 2-7 20-4-9-9-4Z', 'M22 2 11 13'],
+    article: ['M5 3h10l4 4v14H5zM14 3v5h5M8 12h8m-8 4h8'],
     grid: ['M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z'],
     chart: ['M4 20h16M7 15V9m5 6V5m5 10v-4'],
     search: ['M21 21l-5-5', 'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0Z'],
@@ -75,6 +77,7 @@
   let diagnosticsTimer = null;
   let diagnosticsPollGeneration = 0;
   const navigation = window.createNavigationController({ api, notify });
+  const publishing = window.createPublishingController({ call, notify, element, button, createProfile: () => openProfileDialog(null, 'baijiahao') });
   window.getNavigationPreferences = () => navigation.preferences();
 
   // Modifier-only key presses must not turn a mouse-focused environment
@@ -246,7 +249,8 @@
     const environment = currentPage() === 'environment';
     const main = document.querySelector(environment ? '.main-panel' : '.workspace-deck').getBoundingClientRect();
     const chrome = activeTab() ? document.querySelector('.navigation-toolbar') : $('tab-bar');
-    const top = !environment || chrome.hidden ? main.top : chrome.getBoundingClientRect().bottom;
+    const top = !environment || chrome.hidden ? main.top :
+      (activeTab()?.article ? $('browser-chrome') : chrome).getBoundingClientRect().bottom;
     return { x: Math.round(main.left), y: Math.round(top), width: Math.round(main.width) };
   }
 
@@ -666,7 +670,7 @@
     $('directory-navigation').setAttribute('aria-current', directory.inert ? 'false' : 'page');
     if (revealDirectory) navigation.restoreDirectoryScroll();
     $('browser-view').inert = !tab;
-    for (const name of ['home', 'environment', 'settings']) {
+    for (const name of ['home', 'environment', 'publishing', 'settings']) {
       const button = $(`${name}-navigation`);
       button.classList.toggle('active', page === name);
       button.setAttribute('aria-current', page === name ? 'page' : 'false');
@@ -700,6 +704,7 @@
     renderTabs();
     renderNavigation();
     renderHomeOverview();
+    publishing.render(currentPage(), state.articleProfiles || [], activeTab());
     $('persistence-warning').hidden = !state.persistenceWarning;
     $('persistence-warning').textContent = state.persistenceWarning || '';
     $('data-path-detail').textContent = state.dataPath || '尚未取得保存位置';
@@ -743,7 +748,7 @@
     $('delete-confirm').setAttribute('aria-busy', String(value));
   }
 
-  async function openProfileDialog(profile = null) {
+  async function openProfileDialog(profile = null, defaultPlatform = null) {
     if (dialogIsOpen()) return;
     finishProfileDrag();
     modalOpening = true;
@@ -757,7 +762,7 @@
       $('profile-notes').value = profile?.notes || '';
       $('profile-url').value = profile?.startUrl || 'https://www.douyin.com';
       customUrlDraft = $('profile-url').value;
-      selectedPlatformId = findPlatform(profile?.platformId)?.id || null;
+      selectedPlatformId = findPlatform(profile?.platformId || defaultPlatform)?.id || null;
       syncPlatformSelection();
       $('profile-dialog-title').textContent = profile ? '编辑环境' : '新建独立环境';
       // Disable native close requests too: Chromium's repeated Escape can
@@ -1020,6 +1025,7 @@
   $('custom-platform').addEventListener('change', () => { if ($('custom-platform').checked) choosePlatform(null); });
   $('profile-url').addEventListener('input', () => { if (selectedPlatformId === null) customUrlDraft = $('profile-url').value; });
   $('home-navigation').addEventListener('click', () => action('showOverview', 'home'));
+  $('publishing-navigation').addEventListener('click', () => action('showOverview', 'publishing'));
   $('settings-navigation').addEventListener('click', () => action('showOverview', 'settings'));
   $('home-enter').addEventListener('click', async () => {
     await action('enterWorkspace');

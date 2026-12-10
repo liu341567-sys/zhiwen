@@ -14,6 +14,10 @@ class PopupPages {
   activePopup(id) { return this.entries.get(this.selected.get(id)); }
   active(id, root) { return this.activePopup(id) || root; }
   showMain(id) { this.selected.delete(id); }
+  select(id) {
+    const entry = this.entries.get(id);
+    if (entry) this.selected.set(entry.environmentId, id);
+  }
   toggle(id) {
     const active = this.activePopup(id);
     if (active) this.close(active.id);

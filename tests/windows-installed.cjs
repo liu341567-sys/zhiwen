@@ -398,7 +398,7 @@ async function main() {
     const creationLayout = await assertInstalledCreationLayout(shell, accountPage, outputDirectory);
     const nativeToken = await accountPage.evaluate(() => window.__navigationToken = crypto.randomUUID());
     assert.deepEqual(await shell.locator('.global-navigation button').evaluateAll(buttons => buttons.map(button => button.id)),
-      ['home-navigation', 'environment-navigation', 'settings-navigation']);
+      ['home-navigation', 'environment-navigation', 'publishing-navigation', 'settings-navigation']);
     assert.equal(fs.existsSync(path.join(path.dirname(executable), 'resources', 'media')), false);
 
     assert.equal((await shell.evaluate(() => browserAPI.getState())).activeId, id);

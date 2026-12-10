@@ -7,6 +7,7 @@
     <title>栖页 · 多账号浏览器</title>
     <link rel="stylesheet" href="./styles.css" />
     <script src="./navigation.js" defer></script>
+    <script src="./publishing.js" defer></script>
     <script src="./app.js" defer></script>
   </head>
   <body class="app-window navigation-loading">
@@ -19,6 +20,7 @@
         <img class="rail-logo" src="../assets/qiye-vertical.png" alt="栖页" draggable="false" />
         <button id="home-navigation" class="rail-button active" type="button" aria-current="page" aria-controls="home-view" title="首页"><span data-icon="home"></span><span>首页</span></button>
         <button id="environment-navigation" class="rail-button" type="button" title="环境" aria-controls="environment-workspace"><span data-icon="layers"></span><span>环境</span></button>
+        <button id="publishing-navigation" class="rail-button" type="button" title="发布" aria-controls="publishing-view"><span data-icon="send"></span><span>发布</span></button>
         <button id="settings-navigation" class="rail-button" type="button" aria-controls="settings-view" title="设置"><span data-icon="settings"></span><span>设置</span></button>
       </nav>
       <main class="workspace-deck">
@@ -67,6 +69,37 @@
                   <li><span class="feature-icon" data-icon="lock" aria-hidden="true"></span><div><strong>本机存储</strong><p>环境保存在这台电脑，关闭标签后可以重新打开。</p></div></li>
                   <li><span class="feature-icon" data-icon="layers" aria-hidden="true"></span><div><strong>账号并行</strong><p>多个环境可以同时打开，通过标签切换账号。</p></div></li>
                 </ul>
+              </section>
+            </div>
+          </div>
+        </section>
+        <section id="publishing-view" class="workspace-view overview-view" aria-labelledby="publishing-title" inert>
+          <div class="page-content publishing-content">
+            <header class="saved-heading">
+              <div class="directory-intro"><span class="home-section-icon" data-icon="send" aria-hidden="true"></span><div><h1 id="publishing-title">发布</h1><p>百家号文章</p></div></div>
+            </header>
+            <div class="publishing-panels">
+              <section class="home-panel publishing-panel" aria-labelledby="article-editor-title">
+                <header class="home-panel-heading"><img class="publishing-platform-icon" src="../assets/platforms/baijiahao.png" alt="" /><h2 id="article-editor-title">准备文章</h2></header>
+                <form id="article-form">
+                  <label class="form-field">标题<input id="article-title" type="text" maxlength="30" placeholder="最多 30 字" required /></label>
+                  <label class="form-field">正文<textarea id="article-body" maxlength="40000" rows="7" placeholder="输入或粘贴文章正文" required></textarea></label>
+                  <fieldset class="platform-field">
+                    <legend>目标百家号环境</legend>
+                    <div id="article-profiles" class="article-profiles"></div>
+                    <div id="article-no-profiles" class="home-platforms-empty" hidden>
+                      <p>还没有百家号环境。</p>
+                      <button id="article-create-profile" class="button button-secondary" type="button">新建百家号环境</button>
+                    </div>
+                  </fieldset>
+                  <button id="article-add" class="button button-primary" type="submit" disabled><span data-icon="plus"></span>加入发布队列</button>
+                </form>
+              </section>
+              <section class="home-panel publishing-panel" aria-labelledby="article-queue-title">
+                <header class="home-panel-heading"><span class="home-section-icon" data-icon="article" aria-hidden="true"></span><div><h2 id="article-queue-title">发布队列</h2><p class="home-panel-caption">稿件保存在本机。打开创作页核对账号，填入文章后在百家号确认发布。</p></div></header>
+                <p id="article-status" class="publishing-status" role="status" hidden></p>
+                <p id="article-queue-empty" class="home-platforms-empty" hidden>队列为空。添加文章并选择要使用的百家号环境。</p>
+                <ul id="article-queue" class="article-queue"></ul>
               </section>
             </div>
           </div>
@@ -125,6 +158,12 @@
                   <button id="temporary-page-button" class="text-button" type="button" hidden>关闭临时页面</button>
                   <button id="login-diagnostics-button" class="text-button login-diagnostics-button" type="button" disabled><span data-icon="info"></span>登录诊断</button>
                   <button id="active-settings" class="icon-button" type="button" title="编辑当前环境" aria-label="编辑当前环境" disabled><span data-icon="sliders"></span></button>
+                </div>
+                <div id="article-toolbar" class="article-toolbar" hidden>
+                  <span id="article-toolbar-title" class="article-toolbar-title"></span>
+                  <button id="article-fill" class="button button-primary" type="button">填入文章</button>
+                  <button id="article-copy-title" class="text-button" type="button">复制标题</button>
+                  <button id="article-copy-body" class="text-button" type="button">复制正文</button>
                 </div>
                 <div id="browser-loading" class="browser-loading" hidden></div>
               </div>

@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, WebContentsView, session, ipcMain, dialog, safeStorage, screen } = require('electron');
+const { app, BrowserWindow, WebContentsView, session, ipcMain, dialog, safeStorage, screen, clipboard } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const { UIPreferences } = require('./ui-preferences');
@@ -11,6 +11,8 @@ const { LoginDiagnostics, PAGE_OBSERVATION_SCRIPT } = require('./login-diagnosti
 const platformPresets = require('./platform-presets.json');
 const { platformForPage } = require('./platform-for-page');
 const { PopupPages, needsPopup } = require('./internal-tabs');
+const { ArticleQueue } = require('./article-queue');
+const { EDITOR_URL, isBaijiahaoProfile, prefillBaijiahao } = require('./baijiahao');
 
 app.setName('栖页');
 if (process.platform === 'win32') app.setAppUserModelId('com.qiye.browser');
@@ -33,6 +35,7 @@ const blockedVaults = new Set();
 const documentStates = new Map();
 const pendingDocumentRestores = new Map();
 let store;
+let articleQueue;
 let vault;
 let mainWindow;
 let landingPage = 'home';
@@ -103,6 +106,7 @@ function snapshot() {
   return {
     revision: ++stateRevision,
     profiles: state.profiles,
+    articleProfiles: state.profiles.filter(isBaijiahaoProfile).map(({ id, name }) => ({ id, name })),
     uiPreferences: uiPreferences.get(),
     platformPresets,
     activeId: state.activeId,
@@ -116,6 +120,7 @@ function snapshot() {
       const url = (usable && wc.getURL()) || fallbackUrl;
       return {
         id, pageId: popup?.id || id, popupActive: Boolean(popup),
+        article: popup?.article || null,
         popupAvailable: Boolean(popup || popupPages?.forEnvironment(id).length),
         title: usable ? wc.getTitle() : '',
         url,
@@ -426,6 +431,12 @@ function activePage() {
   return entry;
 }
 
+function activeArticle(id) {
+  const entry = activePage();
+  if (landingPage !== 'environment' || entry.article?.id !== id) throw new Error('请先打开此任务的百家号创作页。');
+  return { entry, task: articleQueue.task(id) };
+}
+
 function registerIPC() {
   const managerRequest = event => {
     if (quitting || !mainWindow || event.sender !== mainWindow.webContents ||
@@ -499,7 +510,7 @@ function registerIPC() {
     finally { event.returnValue = true; }
   });
   const serialized = new Set(['create', 'update', 'move', 'open', 'close', 'delete', 'overview', 'workspace', 'navigate', 'back', 'forward', 'reload',
-    'toggle-popup', 'diagnostics-start', 'diagnostics-stop', 'diagnostics-save']);
+    'toggle-popup', 'diagnostics-start', 'diagnostics-stop', 'diagnostics-save', 'article-add', 'article-open', 'article-fill', 'article-remove']);
   const handle = (name, action) => ipcMain.handle(`browser:${name}`, async (event, ...args) => {
     if (quitting || !mainWindow || event.sender !== mainWindow.webContents ||
         event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error('此页面无权管理环境');
@@ -560,7 +571,7 @@ function registerIPC() {
     store.remove(id);
   });
   handle('overview', (page = 'environment') => {
-    if (!['home', 'environment', 'settings'].includes(page)) throw new Error('无效的导航页面');
+    if (!['home', 'environment', 'publishing', 'settings'].includes(page)) throw new Error('无效的导航页面');
     const { activeId } = store.getState();
     if (activeId) store.activate(null);
     if (page === 'environment') suspendedEnvironmentId = null;
@@ -573,6 +584,58 @@ function registerIPC() {
     if (store.getState().openIds.includes(suspendedEnvironmentId)) store.activate(suspendedEnvironmentId);
     suspendedEnvironmentId = null;
     landingPage = 'environment';
+  });
+  handle('article-list', () => articleQueue.list());
+  handle('article-add', input => {
+    const ids = input?.profileIds;
+    if (!Array.isArray(ids) || !ids.length || ids.length > 50 || new Set(ids).size !== ids.length) {
+      throw new Error('请选择 1–50 个不同的百家号环境。');
+    }
+    const profiles = ids.map(id => store.get(id));
+    if (!profiles.every(isBaijiahaoProfile)) throw new Error('请选择百家号环境。');
+    return articleQueue.add(input, profiles);
+  });
+  handle('article-open', async id => {
+    const task = articleQueue.task(id);
+    const profile = store.get(task.profileId);
+    if (!isBaijiahaoProfile(profile)) throw new Error('此任务需要百家号环境。');
+    if (blockedVaults.has(profile.id)) throw new Error('此环境的会话数据暂时无法解密。');
+    const root = await createView(profile.id);
+    if (quitting || blockedVaults.has(profile.id)) throw new Error('暂时无法打开百家号环境。');
+    store.open(profile.id);
+    landingPage = 'environment';
+    suspendedEnvironmentId = null;
+    const existing = popupPages.forEnvironment(profile.id).find(popup => popup.article?.id === id);
+    if (existing) popupPages.select(existing.id);
+    else {
+      const wc = popupPages.open(profile.id, root.view.webContents, { url: EDITOR_URL, disposition: 'foreground-tab' }, {});
+      popupPages.entries.get(wc.pageTabId).article = { id, title: task.title };
+    }
+  });
+  handle('article-fill', async id => {
+    const { entry, task } = activeArticle(id);
+    const result = await prefillBaijiahao(entry.view.webContents, task);
+    if (result === 'filled') articleQueue.markPrepared(id);
+    return result;
+  });
+  handle('article-copy', (id, field) => {
+    if (field !== 'title' && field !== 'body') throw new Error('无效的文章字段。');
+    const { task } = activeArticle(id);
+    clipboard.writeText(task[field]);
+    return true;
+  });
+  handle('article-remove', async id => {
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'question', buttons: ['取消', '移除'], defaultId: 0, cancelId: 0,
+      message: '移除这篇本机稿件？', detail: '本机稿件和关联任务将被移除。百家号网页里的内容会保留。'
+    });
+    if (response === 1 && !quitting) {
+      const removed = new Set(articleQueue.remove(id));
+      for (const entry of popupPages.entries.values()) {
+        if (removed.has(entry.article?.id)) delete entry.article;
+      }
+    }
+    return articleQueue.list();
   });
   handle('navigate', url => {
     const target = normalizeUrl(url);
@@ -711,6 +774,7 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(async () => {
     try {
       store = new ProfileStore(app.getPath('userData'));
+      articleQueue = new ArticleQueue(app.getPath('userData'));
       uiPreferences = new UIPreferences(app.getPath('userData'));
       if (store.getState().activeId) landingPage = 'environment';
       vault = new CookieVault(app.getPath('userData'), safeStorage);
