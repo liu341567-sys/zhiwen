@@ -4,7 +4,7 @@
 - 修复 Lexical 编辑器在光标尚未就绪时可能清空标题的问题。写入前再次检查焦点和草稿，提交前核对标题和正文。自动化测试也会读取 Lexical 内部保存的标题。
 - 「发布 → 发布记录」里的异常任务新增「采集页面」。也可以从「发布 → 页面采集器」选择百家号环境。点击「开始记录」，依次点标题、正文和封面入口，点「停止并预览」后导出 JSON。无需填写稿件或点击发布。
 - 新版后台发文失败时会尽量保留当次结构和执行步骤。有「查看诊断报告」时可直接导出。报告不含账号名、输入值、稿件、Cookie 或网址参数，不会自动上传。
-- 栖页已内置采集器。其他浏览器可选用独立的 `Qiye-Baijiahao-Collector.user.js`，详见[使用说明](https://github.com/liu341567-sys/zhiwen/blob/v0.3.40/docs/page-collector.md)。
+- 栖页已内置采集器。其他浏览器可选用[独立脚本 Qiye-Baijiahao-Collector.user.js](https://raw.githubusercontent.com/liu341567-sys/zhiwen/main/userscripts/0.3.40/Qiye-Baijiahao-Collector.user.js)，详见[使用说明](https://github.com/liu341567-sys/zhiwen/blob/main/docs/page-collector.md)。
 
 升级前保存工作并退出栖页。旧版异常记录可直接采集当前页面，无法回溯此前的网页。重启后未完成批次保持暂停。重试前先核对百家号作品记录，避免重复提交。
 

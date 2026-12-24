@@ -19,7 +19,7 @@
 
 ## 独立脚本
 
-使用其他 Chromium 浏览器时，可从 [GitHub 发布页](https://github.com/liu341567-sys/zhiwen/releases/tag/v0.3.40) 下载 `Qiye-Baijiahao-Collector.user.js`。在支持用户脚本的管理器（例如 Tampermonkey）中导入此文件，或新建脚本后用该文件全文替换模板并保存。打开或刷新[百家号文章编辑页](https://baijiahao.baidu.com/builder/rc/edit?type=news)，按上文第 3、4 步操作。结束后可停用脚本。
+使用其他 Chromium 浏览器时，可[下载独立脚本 Qiye-Baijiahao-Collector.user.js](https://raw.githubusercontent.com/liu341567-sys/zhiwen/main/userscripts/0.3.40/Qiye-Baijiahao-Collector.user.js)。在支持用户脚本的管理器（例如 Tampermonkey）中导入此文件，或新建脚本后用该文件全文替换模板并保存。打开或刷新[百家号文章编辑页](https://baijiahao.baidu.com/builder/rc/edit?type=news)，按上文第 3、4 步操作。结束后可停用脚本。
 
 独立版使用当前浏览器的登录状态，不会导入栖页的会话。它只在记录期间尝试拦截已识别的提交操作，无法提供栖页采集窗口的网络拦截。排查栖页内的失败时请优先使用内置入口。
 
