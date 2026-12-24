@@ -57,6 +57,7 @@ window.createNavigationController = ({ api, notify }) => {
       page = nextPage;
       shell.dataset.page = page;
       $('home-view').inert = page !== 'home';
+      $('publishing-view').inert = page !== 'publishing';
       $('settings-view').inert = page !== 'settings';
       $('environment-workspace').inert = !environmentVisible();
       if (environmentVisible()) {

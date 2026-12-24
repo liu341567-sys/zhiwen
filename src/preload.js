@@ -1,8 +1,15 @@
 'use strict';
 
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('browserAPI', {
+  studio: (command, args) => ipcRenderer.invoke('browser:studio', command, args),
+  filePath: file => webUtils.getPathForFile(file),
+  onStudioChanged: callback => {
+    const listener = () => callback();
+    ipcRenderer.on('browser:studio-changed', listener);
+    return () => ipcRenderer.removeListener('browser:studio-changed', listener);
+  },
   getState: () => ipcRenderer.invoke('browser:state'),
   createProfile: input => ipcRenderer.invoke('browser:create', input),
   updateProfile: (id, input) => ipcRenderer.invoke('browser:update', id, input),

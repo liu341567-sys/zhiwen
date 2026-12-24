@@ -139,7 +139,7 @@ async function run(scale, origin) {
       assert.equal(branding.title, '账号环境管理'); assert.equal(branding.titleFits, true); assert.ok(branding.titleGap < 30);
     });
     assert.deepEqual(await shell.locator('.global-navigation button').evaluateAll(buttons => buttons.map(button => button.id)),
-      ['home-navigation', 'environment-navigation', 'settings-navigation']);
+      ['home-navigation', 'environment-navigation', 'publishing-navigation', 'settings-navigation']);
     const beforeHome = (await identity())[0];
     await fixtureTab.evaluate(node => { window.__originalTab = node; });
     const beforeHomeScroll = await shell.locator('#profile-list').evaluate(node => node.scrollTop);
@@ -250,7 +250,7 @@ async function run(scale, origin) {
     check(`navigation-${scale}: Settings returns to the same native account, page position and storage`, () => assert.ok(true));
 
     await shell.evaluate(() => {
-      for (const id of ['home-navigation', 'settings-navigation', 'home-navigation', 'environment-navigation']) {
+      for (const id of ['home-navigation', 'publishing-navigation', 'settings-navigation', 'home-navigation', 'environment-navigation']) {
         document.getElementById(id).click();
       }
     });

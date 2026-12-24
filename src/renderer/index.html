@@ -7,6 +7,9 @@
     <title>栖页 · 多账号浏览器</title>
     <link rel="stylesheet" href="./styles.css" />
     <script src="./navigation.js" defer></script>
+    <link rel="stylesheet" href="./studio.css" />
+    <script src="../article-metadata.js" defer></script>
+    <script src="./studio.js" defer></script>
     <script src="./app.js" defer></script>
   </head>
   <body class="app-window navigation-loading">
@@ -19,6 +22,7 @@
         <img class="rail-logo" src="../assets/qiye-vertical.png" alt="栖页" draggable="false" />
         <button id="home-navigation" class="rail-button active" type="button" aria-current="page" aria-controls="home-view" title="首页"><span data-icon="home"></span><span>首页</span></button>
         <button id="environment-navigation" class="rail-button" type="button" title="环境" aria-controls="environment-workspace"><span data-icon="layers"></span><span>环境</span></button>
+        <button id="publishing-navigation" class="rail-button" type="button" aria-controls="publishing-view" title="发布"><span data-icon="send"></span><span>发布</span></button>
         <button id="settings-navigation" class="rail-button" type="button" aria-controls="settings-view" title="设置"><span data-icon="settings"></span><span>设置</span></button>
       </nav>
       <main class="workspace-deck">
@@ -71,6 +75,23 @@
             </div>
           </div>
         </section>
+        <section id="publishing-view" class="workspace-view overview-view" aria-labelledby="qs-title" inert>
+          <div id="qiye-studio" class="page-content">
+            <div class="qs-top"><h1 id="qs-title">发布中心</h1><span class="qs-platform"><img alt="" src="../assets/platforms/baijiahao.png">百家号 · 文章试点</span></div>
+            <nav id="qs-nav" aria-label="发布导航"></nav>
+            <div class="qs-pane">
+              <div id="qs-head"></div>
+              <div id="qs-filters"></div>
+              <div id="qs-list"></div>
+              <div id="qs-alert" role="alert" hidden></div>
+              <div id="qs-foot"></div>
+            </div>
+            <dialog id="qs-dialog" aria-labelledby="qs-dialog-title"></dialog>
+            <input id="qs-import" type="file" multiple hidden>
+            <input id="qs-cover" type="file" accept="image/jpeg,image/png" hidden>
+          </div>
+        </section>
+
         <section id="settings-view" class="workspace-view overview-view settings-view" aria-labelledby="settings-title" inert>
           <div class="page-content settings-content">
             <header class="saved-heading"><div class="directory-intro"><span class="home-section-icon" data-icon="settings" aria-hidden="true"></span><h1 id="settings-title">设置</h1></div></header>

@@ -1,0 +1,236 @@
+'use strict';
+
+// No external account or network: every HTTPS request from every fixture
+// environment is served by that partition's in-process protocol handler.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { _electron } = require('playwright-core');
+const { partitionFor, ProfileStore } = require('../src/profile-store');
+const { EDITOR_URL } = require('../src/publishing/plan');
+
+const root = path.resolve(__dirname, '..');
+const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'qiye-studio-'));
+const profiles = new ProfileStore(directory);
+const accounts = ['百家号甲', '百家号乙'].map(name => profiles.create({ name, platformId: 'baijiahao' }));
+profiles.create({ name:'其他平台', platformId:'zhihu' });
+const fixture = `<!doctype html><meta charset="utf-8">
+  <div class="input-box"><textarea maxlength="30"></textarea></div>
+  <div class="edui-editor"><iframe srcdoc="<body class=news-editor-pc contenteditable=true></body>"></iframe></div>
+  <label class="cheetah-radio-wrapper"><input type="radio" name="mode">单图</label>
+  <label class="cheetah-radio-wrapper"><input type="radio" name="mode">无图</label>
+  <div class="coverUploaderView"><div class="container" onclick="document.querySelector('#cover').hidden=false">上传封面</div></div>
+  <div id="cover" class="cheetah-modal" hidden>
+    <div class="cheetah-tabs-tab">本地图片</div>
+    <div class="choose-cover-local-upload"><input type="file"></div>
+    <div class="cheetah-modal-footer"><button class="cheetah-btn-primary" onclick="selectCover()">确定</button></div>
+  </div>
+  <div class="editor-component-operator">
+    <button onclick="wrong()">存草稿</button><button onclick="wrong()">定时发布</button>
+    <button class="cheetah-btn" onclick="document.querySelector('#confirm').hidden=false">发 布</button>
+  </div>
+  <div role="dialog" id="confirm" hidden>是否发布？<button onclick="post()">确认发布</button></div>
+  <script>
+    function wrong() { fetch('/wrong', {method:'POST'}); }
+    function selectCover() {
+      const img = new Image();
+      img.src = URL.createObjectURL(document.querySelector('input[type=file]').files[0]);
+      document.querySelector('.coverUploaderView').append(img);
+      document.querySelector('#cover').hidden = true;
+    }
+    async function post() {
+      document.querySelector('#confirm').hidden = true;
+      const title = document.querySelector('textarea').value;
+      const body = document.querySelector('iframe').contentDocument.body.innerText;
+      const data = { title, body, cookie:document.cookie, bridge:typeof window.browserAPI, cover:!!document.querySelector('img') };
+      await fetch('/pcui/article/publish?callback=bjhpublish',{method:'POST',body:JSON.stringify(data)});
+      if (title.startsWith('待核实')) location.href='/builder/content';
+      if (title.includes('页面反馈')) {
+        const message = document.createElement('div');
+        message.className='cheetah-message-notice'; message.textContent='发布成功'; document.body.append(message);
+      }
+    }
+  </script>`;
+
+async function run() {
+  const app = await _electron.launch({ chromiumSandbox: true, args: [path.join(root, 'tests/electron-launch.cjs')],
+    cwd: root, env: { ...process.env, QIYE_DATA_DIR:directory } });
+  let page;
+  const errors = [];
+  try {
+    await app.evaluate(async ({ session }, { partitions, url, html }) => {
+      globalThis.posts = [];
+      globalThis.scenarios = [];
+      for (const [i, key] of partitions.entries()) {
+        const own = session.fromPartition(key);
+        await own.cookies.set({ url, name:'fixture', value:'account' + i });
+        own.protocol.handle('https', async request => {
+          if (request.method === 'POST') {
+            const entry = { i, url:request.url, ...JSON.parse(await request.text() || '{}') };
+            globalThis.posts.push(entry);
+            if (entry.title?.startsWith('待核实') || entry.title?.includes('页面反馈')) return new Response('{}');
+            return new Response('bjhpublish({"errno":0,"ret":{"article_id":"' + globalThis.posts.length + '"}});');
+          }
+          let content = request.url === url ? html : '<title>环境</title>';
+          if (request.url === url && globalThis.scenarios[i] === 'draft') content = content.replace('</textarea>', '他人草稿</textarea>');
+          if (request.url === url && globalThis.scenarios[i] === 'login') content = '<div class="pass-login-pop">请登录</div>';
+          return new Response(content,{ headers:{ 'Content-Type': 'text/html;charset=UTF-8' } });
+        });
+      }
+    }, { partitions:[...accounts, profiles.getState().profiles[2]].map(p => partitionFor(p.id)), url:EDITOR_URL, html:fixture });
+    for (let n=0; n<200 && !page; n++) {
+      page = app.windows().find(p => p.url().endsWith('/renderer/index.html'));
+      if (!page) await new Promise(resolve => setTimeout(resolve,50));
+    }
+    assert.ok(page);
+    page.setDefaultTimeout(12000);
+    page.on('pageerror',err => errors.push(err.message));
+    const studio = (name,args) => page.evaluate(([name,args]) => window.browserAPI.studio(name,args),[name,args]);
+    const button = key => page.locator('#qiye-studio [data-do="' + key + '"]').first();
+    const press = key => button(key).click();
+    const go = key => page.locator('#' + key + '-navigation').click();
+    const selectFile = async (key, file) => {
+      const chooser = page.waitForEvent('filechooser');
+      await press(key);
+      await (await chooser).setFiles(file);
+    };
+    const posts = () => app.evaluate(() => globalThis.posts);
+    const waitForCounts = async (sent, blocked, uncertain) => {
+      const deadline = Date.now() + 45000;
+      do {
+        const [b] = (await studio('batches')).batches;
+        if (b && b.sent === sent && b.blocked === blocked && b.uncertain === uncertain) return;
+        if (b && (b.blocked > blocked || b.uncertain > uncertain)) break;
+        await new Promise(resolve => setTimeout(resolve,150));
+      } while (Date.now() < deadline);
+      throw new Error('Unexpected batch progress');
+    };
+    await go('publishing');
+    await page.locator('#qs-list .qs-empty').waitFor();
+    const files = ['第一篇测试','第二篇页面反馈','第三篇测试'].map((title,i) => {
+      const file = path.join(directory, i + '.md');
+      fs.writeFileSync(file,'# ' + title + '\n\n正文 <b>文字</b> & 测试\n\n第二段。\n话题：栖页');
+      return file;
+    });
+    await selectFile('import', files);
+    await page.waitForFunction(() => document.querySelectorAll('[data-pick]').length === 3);
+    await press('all');
+    await press('move');
+    await page.locator('#qs-move-folder').fill('专栏');
+    await press('move-files');
+    await page.locator('#qs-folder-filter option[value="专栏"]').waitFor({state:'attached'});
+    await press('accounts');
+    await page.waitForFunction(() => document.querySelectorAll('[data-pick]').length === 2);
+    await press('all');
+    await press('information');
+    await page.check('#qs-topics');
+    await selectFile('cover-default', path.join(root,'src/assets/qiye.png'));
+    await page.locator('#qs-head img.qs-cover-view').waitFor();
+    await press('review');
+    await page.locator('#qs-spread').selectOption('all');
+    await page.waitForFunction(() => document.querySelectorAll('#qs-list .qs-entry').length === 6);
+    await page.locator('#qs-spread').selectOption('round');
+    await page.waitForFunction(() => document.querySelectorAll('#qs-list .qs-entry').length === 3);
+    await press('assign');
+    await page.locator('#qs-find').fill('百家号乙');
+    await press('choose');
+    await page.waitForFunction(() => document.querySelector('#qs-list .qs-entry').textContent.includes('百家号乙'));
+    await press('assign');
+    await press('restore-assignment');
+    await page.waitForFunction(() => document.querySelector('#qs-list .qs-entry').textContent.includes('百家号甲'));
+    await press('inspect');
+    assert.ok((await page.locator('#qs-dialog').innerText()).includes('#栖页#'));
+    await page.locator('#qs-dialog [data-do="dismiss"]').last().click();
+    assert.equal((await posts()).length,0);
+    assert.equal((await studio('batches')).batches.length,0);
+    await press('confirm');
+    await go('home');
+    await waitForCounts(3,0,0);
+    const actual = await posts();
+    assert.deepEqual(actual.map(p => p.i),[0,1,0]);
+    assert.deepEqual(actual.map(p => p.title),['第一篇测试','第二篇页面反馈','第三篇测试']);
+    for (const entry of actual) {
+      assert.ok(entry.url.endsWith('/pcui/article/publish?callback=bjhpublish'));
+      assert.equal(entry.cookie,'fixture=account' + entry.i);
+      assert.equal(entry.bridge,'undefined');
+      assert.equal(entry.cover,true);
+      assert.equal(entry.body,'正文 <b>文字</b> & 测试\n\n第二段。\n\n#栖页#');
+    }
+    await go('publishing');
+    await page.getByText('全部已提交').waitFor();
+    const first = (await studio('batches')).batches[0];
+    await studio('confirm',first.id);
+    assert.equal((await posts()).length,3);
+
+    await app.evaluate(() => { globalThis.scenarios = ['draft','login']; });
+    const ids = await studio('save',['其他文章','待核实文章','排队文章'].map(title => ({title,kind:'article',body:'发布成功'})));
+    const ticket = await studio('preview',{ articles:ids.map(id => ({id,revision:1})),accounts:accounts.map(p => p.id),mode:'round' });
+    await studio('confirm',ticket.id);
+    await waitForCounts(0,2,0);
+    assert.equal((await posts()).length,3);
+    await assert.rejects(page.evaluate(id => window.browserAPI.deleteProfile(id),accounts[0].id),/发布任务/);
+    const jobs = (await studio('jobs',{batch:ticket.id})).rows;
+    assert.ok(jobs[0].note.includes('已有稿件'));
+    assert.ok(jobs[1].note.includes('登录'));
+    await app.evaluate(() => { globalThis.scenarios = []; });
+    for (const x of jobs.slice(0,2)) await studio('control',{action:'retry',id:x.id,batch:ticket.id});
+    await waitForCounts(2,0,1);
+    assert.deepEqual((await posts()).slice(3).map(x => x.i),[0,1,0]);
+    await assert.rejects(studio('control',{action:'retry',id:jobs[1].id,batch:ticket.id}),/状态/);
+    assert.equal((await posts()).length,6);
+    await page.locator('[data-do=mode][data-id=library]').click();
+    await page.locator('[data-do=kind][data-id=photos]').click();
+    await selectFile('import',path.join(root,'src/assets/qiye.png'));
+    await page.locator('#qs-body').fill('图片说明');
+    await press('save');
+    await page.locator('[data-do=kind][data-id=video]').click();
+    const video = path.join(directory,'示例.mp4');
+    fs.writeFileSync(video,'fixture-metadata-only');
+    await selectFile('import',video);
+    await page.getByText('示例',{exact:true}).waitFor();
+    assert.deepEqual((await studio('list')).map(x=>x.kind).sort(),[...Array(6).fill('article'),'photos','video']);
+    // A narrow desktop viewport with enough content for multiple pages.
+    await app.evaluate(({BrowserWindow}) => {
+      const win = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().endsWith('/renderer/index.html'));
+      win.setSize(900,600);
+    });
+    await studio('save',Array.from({length:42},(_,i) => ({kind:'article',title:'专访第' + (i+1) + '期',body:'测试正文。'})));
+    await go('settings');
+    await go('publishing');
+    await page.locator('[data-do=kind][data-id=article]').click();
+    await page.locator('#qs-query').fill('专访');
+    await page.locator('[data-pick]').first().check();
+    await press('next');
+    await page.locator('[data-pick]').first().check();
+    await page.check('#qs-only');
+    assert.equal(await page.locator('[data-pick]').count(),2);
+    await page.uncheck('#qs-only');
+    await press('all');
+    await press('accounts');
+    await page.locator('[data-pick]').first().check();
+    await press('information');
+    await press('review');
+    assert.ok((await button('confirm').innerText()).includes('42 条'));
+    const geometry = await page.locator('#publishing-view').evaluate(el => ({
+      overflow:el.scrollWidth - el.clientWidth, bottom:el.querySelector('[data-do=confirm]').getBoundingClientRect().bottom, height:window.innerHeight
+    }));
+    assert.ok(geometry.overflow <= 1 && geometry.bottom <= geometry.height, JSON.stringify(geometry));
+    assert.equal((await posts()).length,6);
+    assert.deepEqual(errors,[]);
+    console.log('Studio: one confirmation, three submissions across two partitions, guarded retries, ambiguous response, three libraries passed.');
+  } catch (err) {
+    if (page) {
+      console.error(errors, await page.locator('#qiye-studio').innerText({timeout:1000}).catch(()=>''));
+      console.error(await page.evaluate(async () => {
+        const {batches}=await window.browserAPI.studio('batches');
+        return batches[0] && await window.browserAPI.studio('jobs',{batch:batches[0].id});
+      }).catch(e => e.message));
+    }
+    throw err;
+  } finally {
+    await app.close();
+  }
+}
+run().catch(error => { console.error(error); process.exitCode = 1; })
+  .finally(() => fs.rmSync(directory, {recursive:true, force:true,maxRetries:5,retryDelay:200}));

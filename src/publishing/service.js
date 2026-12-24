@@ -1,0 +1,99 @@
+'use strict';
+
+const { randomUUID } = require('node:crypto');
+
+// Confirmation consumes a main-process preview. Neither a renderer-provided
+// URL nor an editable job list is accepted by the delivery worker.
+class Publisher {
+  constructor({ store, profiles, deliver, changed = () => {} }) {
+    Object.assign(this, { store, profiles, deliver, changed });
+  }
+
+  preview(input) {
+    const plan = this.store.plan(input, this.profiles(), true);
+    const id = randomUUID();
+    this.ticket = { id, input, ...plan };
+    return { id, tasks: plan.tasks.map(({ mediaId, profileId, profileName, duplicate }) => {
+      const draft = plan.drafts.get(mediaId);
+      return { mediaId, profileId, profileName, duplicate, title: draft.title, cover: !!draft.cover, size: draft.body.length };
+    }) };
+  }
+
+  confirm(id) {
+    if (this.store.submitted(id)) return id;
+    if (!id || this.ticket?.id !== id || this.stopping) throw new Error('请重新核对任务后确认。');
+    const plan = this.store.plan(this.ticket.input, this.profiles());
+    if (JSON.stringify(plan.tasks) !== JSON.stringify(this.ticket.tasks)) throw new Error('分配发生变化，请重新核对。');
+    this.store.enqueue(id, plan);
+    this.ticket = null;
+    this.kick();
+    return id;
+  }
+
+  control(input) {
+    this.store.control(input);
+    const job = this.current;
+    if (job?.batch === input.batch && !job.crossed && ['pause', 'cancel'].includes(input.action)) {
+      job.cancelled = input.action === 'cancel';
+      job.controller.abort();
+    }
+    this.kick();
+  }
+
+  kick() {
+    this.changed();
+    if (this.runner || this.stopping) return;
+    this.runner = this.drain().catch(() => {
+      // Never retry a publish click on a database failure.
+      this.fault = '任务记录写入失败，执行已暂停。请检查磁盘并重启栖页。';
+    }).finally(() => {
+      this.runner = null;
+      this.changed();
+      if (!this.stopping && !this.fault && this.store.next()) this.kick();
+    });
+  }
+
+  async drain() {
+    while (!this.stopping && !this.fault) {
+      const task = this.store.next();
+      if (!task) return;
+      const job = { batch: task.batch, controller: new AbortController(), crossed: false };
+      this.current = job;
+      this.store.transition(task.id, 'queued', 'preparing');
+      this.changed();
+      try {
+        const receipt = await this.deliver(task, {
+          cover: task.cover ? this.store.getCover(task.cover) : null,
+          signal: job.controller.signal,
+          beforeSubmit: () => {
+            job.controller.signal.throwIfAborted();
+            // Durable marker must land BEFORE the first irreversible click.
+            this.store.transition(task.id, 'preparing', 'submitting');
+            job.crossed = true;
+            this.changed();
+          }
+        });
+        if (!job.crossed || !receipt) throw new Error('没有收到发布回执。');
+        this.store.transition(task.id, 'submitting', 'submitted', '平台已接收，请以平台审核结果为准', receipt);
+      } catch (err) {
+        const reason = String(err.message || '未能完成操作').slice(0, 180);
+        if (job.crossed) {
+          this.store.transition(task.id, 'submitting', 'verify', reason + ' 请核实平台作品记录，勿重复提交。');
+        } else if (!job.cancelled) {
+          const aborted = job.controller.signal.aborted;
+          this.store.transition(task.id, 'preparing', aborted ? 'queued' : 'blocked', aborted ? '等待继续' : reason);
+        }
+      } finally {
+        this.current = null;
+        this.changed();
+      }
+    }
+  }
+
+  async stop() {
+    this.stopping = true;
+    this.current?.controller.abort();
+    await this.runner;
+  }
+}
+module.exports = { Publisher };

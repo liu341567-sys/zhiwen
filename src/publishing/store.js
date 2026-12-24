@@ -1,0 +1,184 @@
+'use strict';
+
+const { DatabaseSync } = require('node:sqlite');
+const { randomUUID } = require('node:crypto');
+const { text, content, makePlan, digest } = require('./plan');
+
+const active = "('queued','preparing','submitting','blocked','verify')";
+const attachments = { photos: /\.(png|jpe?g|webp|gif|avif|bmp)$/i, video: /\.(mp4|mov|webm|mkv|avi|m4v|flv)$/i };
+function parse(row) {
+  if (!row) throw new Error('素材不存在，请刷新列表。');
+  return { ...row, topics: JSON.parse(row.topics), files: JSON.parse(row.files) };
+}
+
+class Studio {
+  constructor(path) {
+    this.db = new DatabaseSync(path);
+    this.db.exec(`
+      PRAGMA journal_mode=WAL;
+      PRAGMA synchronous=FULL;
+      PRAGMA foreign_keys=ON;
+      CREATE TABLE IF NOT EXISTS covers(id TEXT PRIMARY KEY, data BLOB NOT NULL);
+      CREATE TABLE IF NOT EXISTS media(
+        id TEXT PRIMARY KEY, kind TEXT NOT NULL, revision INTEGER NOT NULL, title TEXT NOT NULL,
+        body TEXT NOT NULL, topics TEXT NOT NULL, folder TEXT NOT NULL, files TEXT NOT NULL,
+        cover TEXT NOT NULL, updated INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS batches(id TEXT PRIMARY KEY, created INTEGER NOT NULL, paused INTEGER DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS drafts(
+        batch TEXT REFERENCES batches, mediaId TEXT NOT NULL, title TEXT NOT NULL,
+        body TEXT NOT NULL, cover TEXT NOT NULL, PRIMARY KEY(batch, mediaId)
+      );
+      CREATE TABLE IF NOT EXISTS jobs(
+        id INTEGER PRIMARY KEY, batch TEXT REFERENCES batches, mediaId TEXT NOT NULL,
+        profileId TEXT NOT NULL, profileName TEXT NOT NULL, fingerprint TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'queued', note TEXT NOT NULL DEFAULT '', receipt TEXT NOT NULL DEFAULT '',
+        updated INTEGER NOT NULL, FOREIGN KEY(batch,mediaId) REFERENCES drafts(batch,mediaId)
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS once_per_account ON jobs(profileId,fingerprint)
+        WHERE state <> 'cancelled';
+      CREATE INDEX IF NOT EXISTS batch_jobs ON jobs(batch,state);
+      CREATE INDEX IF NOT EXISTS account_jobs ON jobs(profileId,state);
+      CREATE INDEX IF NOT EXISTS waiting_jobs ON jobs(state,id);
+    `);
+    // A restart never implicitly authorizes a second click, or catch-up work.
+    this.db.exec(`UPDATE batches SET paused=1 WHERE id IN (SELECT batch FROM jobs WHERE state IN ${active});
+      UPDATE jobs SET state='queued',note='上次执行中断，等待继续' WHERE state='preparing';
+      UPDATE jobs SET state='verify',note='提交期间中断，请先核对平台作品记录' WHERE state='submitting';`);
+  }
+  close() {
+    try {
+      this.db.exec("DELETE FROM covers WHERE id NOT IN (SELECT cover FROM media UNION SELECT cover FROM drafts)");
+    } finally { this.db.close(); }
+  }
+  transaction(fn) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try { const result = fn(); this.db.exec('COMMIT'); return result; }
+    catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+  putCover(bytes) {
+    const key = digest(bytes);
+    this.db.prepare('INSERT OR IGNORE INTO covers VALUES(?,?)').run(key, bytes);
+    return key;
+  }
+  getCover(id) {
+    const row = this.db.prepare('SELECT data FROM covers WHERE id=?').get(id);
+    if (!row) throw new Error('找不到指定的封面图。');
+    return Buffer.from(row.data);
+  }
+  hasCover(id) {
+    return typeof id === 'string' && !!this.db.prepare('SELECT 1 FROM covers WHERE id=?').get(id);
+  }
+  list() {
+    return this.db.prepare(`SELECT id,kind,revision,title,topics,folder,cover,updated,
+      length(body) AS characters,json_array_length(files) AS fileCount
+      FROM media ORDER BY updated DESC,rowid DESC`).all().map(x => ({ ...x, topics: JSON.parse(x.topics) }));
+  }
+  read(id) { return parse(this.db.prepare('SELECT * FROM media WHERE id=?').get(id)); }
+  save(rows) {
+    if (!Array.isArray(rows) || !rows.length || rows.length > 2000) throw new Error('每次可添加 1–2,000 条素材。');
+    const write = this.db.prepare(`INSERT INTO media VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+      revision=excluded.revision,title=excluded.title,body=excluded.body,topics=excluded.topics,
+      folder=excluded.folder,cover=excluded.cover,updated=excluded.updated`);
+    const time = Date.now();
+    return this.transaction(() => [...rows].reverse().map(x => {
+      const prior = x.id ? this.read(x.id) : null;
+      if (prior && (x.revision !== prior.revision || prior.kind !== x.kind)) throw new Error('素材已更新，请重新打开。');
+      const { kind } = x;
+      if (!['article', 'photos', 'video'].includes(kind)) throw new Error('未知素材类型。');
+      const { title, body, topics, cover } = content(x);
+      if (cover && !this.hasCover(cover)) throw new Error('封面已失效，请重新添加。');
+      const files = prior?.files || (kind === 'article' ? [] : x.files);
+      if (kind === 'article' && !body) throw new Error('《' + title + '》缺少正文，请检查文件。');
+      if (kind !== 'article' && (!Array.isArray(files) || files.length < 1 || files.length > (kind === 'video' ? 1 : 200) ||
+          files.some(f => !f || typeof f.path !== 'string' || !attachments[kind].test(f.path) || !Number.isSafeInteger(f.size) || f.size < 1))) {
+        throw new Error('素材文件格式或数量不正确。');
+      }
+      const id = prior?.id || randomUUID();
+      write.run(id, kind, (prior?.revision || 0) + 1, title, body, JSON.stringify(topics),
+        text(x.folder || '未分组', 50, '分组', true), JSON.stringify(files), cover, time);
+      return id;
+    }).reverse());
+  }
+  regroup({ ids, folder }) {
+    const name = text(folder || '未分组', 50, '分组', true);
+    const move = this.db.prepare('UPDATE media SET folder=? WHERE id=?');
+    this.transaction(() => { for (const id of ids) move.run(name,id); });
+  }
+  remove(ids) {
+    const del = this.db.prepare('DELETE FROM media WHERE id=?');
+    this.transaction(() => { for (const id of ids) del.run(id); });
+  }
+  plan(input, profiles, preview = false) {
+    const plan = makePlan(input, id => this.read(id), profiles, id => this.hasCover(id));
+    const exists = this.db.prepare("SELECT state FROM jobs WHERE profileId=? AND fingerprint=? AND state<>'cancelled'");
+    for (const task of plan.tasks) {
+      if (exists.get(task.profileId, task.fingerprint)) {
+        if (preview) { task.duplicate = true; continue; }
+        throw new Error('《' + plan.drafts.get(task.mediaId).title + '》在「' + task.profileName + '」已有同内容的任务，请查看发布记录并调整分配。');
+      }
+    }
+    return plan;
+  }
+  submitted(id) { return !!this.db.prepare('SELECT 1 FROM batches WHERE id=?').get(id); }
+  enqueue(id, plan) {
+    if (this.submitted(id)) return id;
+    const time = Date.now();
+    return this.transaction(() => {
+      this.db.prepare('INSERT INTO batches(id,created) VALUES(?,?)').run(id, time);
+      const addDraft = this.db.prepare('INSERT INTO drafts VALUES(?,?,?,?,?)');
+      const addJob = this.db.prepare('INSERT INTO jobs(batch,mediaId,profileId,profileName,fingerprint,updated) VALUES(?,?,?,?,?,?)');
+      for (const d of plan.drafts.values()) addDraft.run(id, d.id, d.title, d.body, d.cover);
+      for (const t of plan.tasks) addJob.run(id,t.mediaId,t.profileId,t.profileName,t.fingerprint,time);
+      return id;
+    });
+  }
+  inUse(profileId) { return !!this.db.prepare(`SELECT 1 FROM jobs WHERE profileId=? AND state IN ${active}`).get(profileId); }
+  next() {
+    return this.db.prepare(`SELECT j.*, d.title,d.body,d.cover FROM jobs j JOIN batches b ON b.id=j.batch
+      JOIN drafts d ON d.batch=j.batch AND d.mediaId=j.mediaId
+      WHERE b.paused=0 AND j.state='queued' AND NOT EXISTS (
+        SELECT 1 FROM jobs x WHERE x.profileId=j.profileId AND x.state IN ('blocked','verify','preparing','submitting')
+      ) ORDER BY j.id LIMIT 1`).get();
+  }
+  transition(id, from, state, note='', receipt='') {
+    const r=this.db.prepare('UPDATE jobs SET state=?,note=?,receipt=?,updated=? WHERE id=? AND state=?')
+      .run(state,note,receipt,Date.now(),id,from);
+    if (!r.changes) throw new Error('任务状态已发生变化。');
+  }
+  batches() {
+    return this.db.prepare(`SELECT b.id,b.created,b.paused,count(*) AS total,
+      sum(j.state='submitted') AS sent,sum(j.state='cancelled') AS cancelled,
+      sum(j.state='verify') AS uncertain,sum(j.state='blocked') AS blocked,
+      sum(j.state IN ('preparing','submitting')) AS running
+      FROM batches b JOIN jobs j ON j.batch=b.id GROUP BY b.id ORDER BY b.created DESC,b.rowid DESC`).all();
+  }
+  jobs({batch, page=0, search='', problems=false}) {
+    const needle=text(search,200,'搜索内容');
+    const where=`FROM jobs j JOIN drafts d ON d.batch=j.batch AND d.mediaId=j.mediaId WHERE j.batch=?
+      AND instr(lower(d.title||' '||j.profileName||' '||j.profileId),lower(?))>0
+      ${problems ? "AND j.state IN ('verify','blocked')" : ''}`;
+    const total=this.db.prepare('SELECT count(*) AS n '+where).get(batch,needle).n;
+    const index=Math.min(Math.max(0,Math.floor(page)||0),Math.max(0,Math.ceil(total/15)-1));
+    const rows=this.db.prepare('SELECT j.id,j.state,j.profileId,j.profileName,j.note,j.receipt,d.title,j.updated '+where+
+      ' ORDER BY j.id LIMIT 15 OFFSET ?').all(batch,needle,15*index);
+    return { rows, page:index, total };
+  }
+  control({action,batch,id}) {
+    if (!this.submitted(batch)) throw new Error('该批次不存在。');
+    if (action==='pause'||action==='resume') {
+      this.db.prepare('UPDATE batches SET paused=? WHERE id=?').run(action==='pause'?1:0,batch);
+    } else if (action==='cancel') {
+      this.db.prepare("UPDATE jobs SET state='cancelled',note='已取消未提交任务',updated=? WHERE batch=? AND state IN ('queued','blocked','preparing')")
+        .run(Date.now(),batch);
+    } else {
+      if (!this.db.prepare('SELECT 1 FROM jobs WHERE batch=? AND id=?').get(batch,id)) throw new Error('任务不存在。');
+      if (action==='skip') this.transition(id,'blocked','cancelled','已取消未提交任务');
+      else if (action==='retry') this.transition(id,'blocked','queued');
+      else if (action==='acknowledge') this.transition(id,'verify','submitted','用户已核实平台记录');
+      else if (action==='discard') this.transition(id,'verify','cancelled','用户已核实未提交，已取消');
+      else throw new Error('未知操作。');
+    }
+  }
+}
+module.exports={ Studio };

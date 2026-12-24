@@ -33,6 +33,7 @@ const blockedVaults = new Set();
 const documentStates = new Map();
 const pendingDocumentRestores = new Map();
 let store;
+let studio;
 let vault;
 let mainWindow;
 let landingPage = 'home';
@@ -426,6 +427,26 @@ function activePage() {
   return entry;
 }
 
+// Lazily opening the library keeps a damaged media database from blocking
+// access to account environments. Deletion still checks for pending work.
+function publishStudio() {
+  studio ??= require('./publishing/ipc').createStudio({
+    directory: app.getPath('userData'),
+    profiles: () => store.getState().profiles,
+    sessionFor: async id => {
+      store.get(id);
+      const own = getSession(id);
+      await restores.get(id);
+      if (blockedVaults.has(id)) throw new Error('无法恢复此环境的登录数据。');
+      return own;
+    },
+    changed: () => {
+      if (!quitting && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('browser:studio-changed');
+    }
+  });
+  return studio;
+}
+
 function registerIPC() {
   const managerRequest = event => {
     if (quitting || !mainWindow || event.sender !== mainWindow.webContents ||
@@ -498,6 +519,18 @@ function registerIPC() {
     } catch { /* A closing frame cannot checkpoint after it is detached. */ }
     finally { event.returnValue = true; }
   });
+  ipcMain.handle('browser:studio', (event, command, args) => {
+    managerRequest(event);
+    const execute = () => {
+      managerRequest(event);
+      return publishStudio().request(command, args);
+    };
+    // Serialize admission with environment deletion and renaming.
+    if (command !== 'confirm') return execute();
+    const pending = mutationQueue.then(execute);
+    mutationQueue = pending.catch(() => {});
+    return pending;
+  });
   const serialized = new Set(['create', 'update', 'move', 'open', 'close', 'delete', 'overview', 'workspace', 'navigate', 'back', 'forward', 'reload',
     'toggle-popup', 'diagnostics-start', 'diagnostics-stop', 'diagnostics-save']);
   const handle = (name, action) => ipcMain.handle(`browser:${name}`, async (event, ...args) => {
@@ -547,6 +580,7 @@ function registerIPC() {
   });
   handle('delete', async id => {
     store.get(id);
+    if (publishStudio().inUse(id)) throw new Error('此环境还有发布任务，请先核实或取消未完成的任务。');
     await closeView(id);
     const ownSession = getSession(id);
     await ownSession.clearStorageData();
@@ -560,7 +594,7 @@ function registerIPC() {
     store.remove(id);
   });
   handle('overview', (page = 'environment') => {
-    if (!['home', 'environment', 'settings'].includes(page)) throw new Error('无效的导航页面');
+    if (!['home', 'environment', 'publishing', 'settings'].includes(page)) throw new Error('无效的导航页面');
     const { activeId } = store.getState();
     if (activeId) store.activate(null);
     if (page === 'environment') suspendedEnvironmentId = null;
@@ -729,6 +763,9 @@ if (!app.requestSingleInstanceLock()) {
     event.preventDefault();
     if (quitting) return;
     quitting = true;
+    const publishingStopped = studio?.close().catch(() => {
+      dialog.showErrorBox('发布记录', '发布记录未能正常关闭，下次启动请核实未完成的任务。');
+    });
     clearTimeout(windowSizeTimer);
     stopDiagnostics('app-exit');
     (async () => {
@@ -742,6 +779,7 @@ if (!app.requestSingleInstanceLock()) {
         }
       } catch { /* UI state must not prevent browser data from being flushed. */ }
       await mutationQueue;
+      await publishingStopped;
       for (const id of sessions.keys()) popupPages?.closeEnvironment(id);
       await Promise.all([...sessions.keys()].map(id => captureDocumentState(id)));
       const results = await Promise.allSettled([...sessions.keys()].map(id => flushSession(id)));

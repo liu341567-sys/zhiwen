@@ -1,0 +1,618 @@
+'use strict';
+
+window.createStudioController = ({ api, notify, action }) => {
+  const root = document.getElementById('qiye-studio');
+  const pane = document.getElementById('publishing-view');
+  const get = key => document.getElementById('qs-' + key);
+  const dialog = get('dialog');
+  const request = (name, input) => api.studio(name, input);
+  const { analyzeArticle, normalizeTopics, TITLE_LIMIT, BODY_LIMIT } = window.articleMetadata;
+  const kinds = { article: '文章库', photos: '图文库', video: '视频库' };
+  const modes = { library: '素材库', send: '新建发布', history: '发布记录' };
+  const steps = ['选素材', '平台与账号', '必填信息', '核对任务'];
+  const icons = {
+    library: 'M3 4h5v16H3zM8 6h5v14H8zM14 5l4-1 4 15-4 1z', send: 'm21 3-6 18-4-8-8-4ZM11 13 21 3',
+    history: 'M3 10a9 9 0 1 1 2 8M3 5v5h5M12 7v5l3 2',
+    up: 'M12 16V3m-5 5 5-5 5 5M4 14v6h16v-6', plus: 'M5 12h14M12 5v14',
+    prev: 'm14 6-6 6 6 6', next: 'm9 6 6 6-6 6', go: 'M4 12h16m-7-7 7 7-7 7',
+    search: 'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0ZM16 16l5 5',
+    article: 'M5 3h9l5 5v13H5ZM14 3v5h5M9 12h6m-6 4h5', video: 'M8 5v14l11-7Z', photos: 'M4 5h16v14H4ZM4 17l5-6 4 4 3-3 4 4M15 8h1',
+    user: 'M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1M16 6a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z'
+  };
+  const icon = key => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[key]}"/></svg>`;
+  const esc = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;').replaceAll("'", '&#39;');
+  const btn = (key, label, style = 'button-secondary', attrs = '') =>
+    `<button type="button" class="button ${style}" data-do="${key}" ${attrs}>${label}</button>`;
+  const primary = (key, label, disabled = false) => btn(key, label, 'button-primary', disabled ? 'disabled' : '');
+  const attr = id => `data-id="${esc(id)}"`;
+  const link = (key, label, id = '') => btn(key, label, 'qs-link', attr(id));
+  const count = n => `<span class="qs-num">${n.toLocaleString('zh-CN')}</span>`;
+  const sub = s => `<span class="qs-sub">${esc(s)}</span>`;
+  const row = s => `<div class="qs-row">${s}</div>`;
+  const pad = s => `<div class="qs-pad">${s}</div>`;
+  const note = s => `<div class="qs-warn">${esc(s)}</div>`;
+  const check = (key, label, on) => `<label class="qs-flag"><input type="checkbox" id="qs-${key}" ${on ? 'checked' : ''}>${label}</label>`;
+  const logo = '<span class="qs-platform"><img alt="" src="../assets/platforms/baijiahao.png">百家号</span>';
+  const badge = (key, cover) => `<span class="qs-badge">${cover ? thumb(cover) : icon(key)}</span>`;
+  const thumb = id => `<img class="qs-cover-view" data-thumb="${esc(id)}" alt="封面">`;
+  const status = (s, cls = '') => `<span class="qs-status ${cls}">${esc(s)}</span>`;
+  const date = time => new Date(time).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+  const option = (id, text, current) => `<option value="${esc(id)}" ${id === current ? 'selected' : ''}>${esc(text)}</option>`;
+  const empty = (s, help = '', extra = '') => `<div class="qs-empty">${badge(mode === 'library' ? kind : mode)}
+    <h3>${esc(s)}</h3>${help ? sub(help) : ''}${extra}</div>`;
+  const search = hint => `<div class="qs-search">${icon('search')}<input id="qs-query" type="search" value="${esc(query)}" maxlength="200"
+    placeholder="${hint}" aria-label="${hint}"></div>`;
+  const matches = (...values) => !query || values.join(' ').toLowerCase().includes(query.trim().toLowerCase());
+  const byId = items => new Map(items.map(x => [x.id, x]));
+  const fileTypes = { article: '.txt,.md,.markdown', photos: '.png,.jpg,.jpeg,.webp,.gif,.avif,.bmp', video: '.mp4,.mov,.webm,.mkv,.avi,.m4v,.flv' };
+  const pageSize = 15;
+  let active = false, busy = false, historyToken = 0, lastProfiles = '';
+  let mode = 'library', kind = 'article', step = 0, query = '', page = 0, folder = '', only = false;
+  let library = new Map(), accounts = new Map(), rows = [], filtered = [];
+  const picks = { article: new Set(), photos: new Set(), video: new Set() };
+  const targets = new Set(), edits = new Map();
+  let spread = 'round', overrides = {}, fallbackCover = '', addTopics = false, preview;
+  let batch = '', modal, importKind, coverTarget, outstanding = 0;
+  const chosen = () => step === 1 && mode === 'send' ? targets : picks[kind];
+  const selectedArticles = () => [...picks.article].map(id => library.get(id));
+  const thumbnails = new Map();
+
+  function loadThumbnails() {
+    for (const img of root.querySelectorAll('[data-thumb]:not([src])')) {
+      const id = img.dataset.thumb;
+      if (!thumbnails.has(id)) {
+        if (thumbnails.size >= 60) thumbnails.delete(thumbnails.keys().next().value);
+        thumbnails.set(id, request('thumbnail', id).catch(() => ''));
+      }
+      thumbnails.get(id).then(src => { if (src && img.isConnected) img.src = src; });
+    }
+  }
+  function errorMessage(err) {
+    const message = String(err.message || err).replace(/^Error invoking remote method .*?: (?:Error: )?/, '');
+    if (dialog.open) get('errors').textContent = message;
+    else {
+      get('alert').hidden = false;
+      get('alert').textContent = message;
+      notify(message, 'error');
+    }
+  }
+  async function guarded(fn) {
+    if (busy) return;
+    busy = true;
+    root.setAttribute('aria-busy', 'true');
+    get('alert').hidden = true;
+    if (dialog.open) get('errors').textContent = '';
+    try { await fn(); } catch (err) { errorMessage(err); }
+    finally { busy = false; root.removeAttribute('aria-busy'); }
+  }
+  function resetSearch() { query = ''; only = false; page = 0; folder = ''; }
+  function resetBatch() {
+    targets.clear(); edits.clear(); overrides = {}; fallbackCover = ''; addTopics = false; spread = 'round'; preview = null;
+  }
+  function updateCount(batches) {
+    outstanding = batches.reduce((sum,b) => sum + b.total - b.sent - b.cancelled, 0);
+    const indicator = get('outstanding');
+    if (indicator) {
+      indicator.hidden = outstanding === 0;
+      indicator.textContent = String(outstanding);
+    }
+  }
+  async function refresh() {
+    const [media, profiles, data] = await Promise.all([request('list'), request('accounts'), request('batches')]);
+    updateCount(data.batches);
+    library = byId(media);
+    accounts = byId(profiles);
+    for (const set of Object.values(picks)) for (const id of set) if (!library.has(id)) set.delete(id);
+    for (const id of targets) if (!accounts.has(id)) targets.delete(id);
+    for (const [id, profileId] of Object.entries(overrides)) if (!targets.has(profileId)) delete overrides[id];
+    if (targets.size < 2) spread = 'round';
+  }
+  function show(key, next = 0) {
+    mode = key;
+    step = next;
+    if (key === 'send') kind = 'article';
+    resetSearch();
+    get('alert').hidden = true;
+    pane.scrollTop = 0;
+    draw();
+  }
+  function draw() {
+    const pending = '<small id="qs-outstanding" title="未完成的任务" ' + (outstanding ? '' : 'hidden') + '>' + outstanding + '</small>';
+    const nav = Object.keys(modes).map(key => btn('mode', icon(key) + modes[key] + (key === 'history' ? pending : ''), '',
+      attr(key) + (mode === key ? ' aria-current="page"' : ''))).join('');
+    const bar = steps.map((s, i) => `<span class="qs-step" ${i === step ? 'aria-current="step"' : ''}><i>${i + 1}</i>${s}</span>`).join(icon('next'));
+    get('nav').innerHTML = `<div class="qs-modes">${nav}</div>` + (mode === 'send' ? `<div class="qs-row qs-steps">${bar}</div>` : '');
+    historyToken++;
+    if (mode === 'history') return void history().catch(errorMessage);
+    get('filters').dataset.history = '';
+    if (step === 0) libraryPage();
+    else if (step === 1) accountsPage();
+    else if (step === 2) informationPage();
+    else reviewPage();
+    loadThumbnails();
+  }
+  function paging(total) {
+    if (!total) return '';
+    const last = Math.ceil(total / pageSize);
+    const controls = last <= 1 ? '' : btn('previous', icon('prev') + '上一页', 'button-secondary', page ? '' : 'disabled') +
+      `<span>${page + 1} / ${last}</span>` + btn('next', '下一页' + icon('next'), 'button-secondary', page + 1 < last ? '' : 'disabled');
+    return `<div class="qs-pages">共 ${total.toLocaleString('zh-CN')} 条${row(controls)}</div>`;
+  }
+  function paginate(list, render, placeholder, selection = false) {
+    filtered = list;
+    page = Math.min(page, Math.max(0, Math.ceil(list.length / pageSize) - 1));
+    rows = list.slice(page * pageSize, (page + 1) * pageSize);
+    const selected = chosen();
+    const picked = rows.filter(x => selected.has(x.id)).length;
+    const bulk = selection && rows.length ? `<div class="qs-bulk">${row(check('page', '本页全选', picked === rows.length) +
+      link('all', '选择全部 ' + list.length + ' 条结果'))}<span>已选 ${selected.size} 条 · 跨页保留</span></div>` : '';
+    get('list').innerHTML = bulk + (rows.length ? rows.map(render).join('') : placeholder) + paging(list.length);
+    if (get('page')) get('page').indeterminate = picked > 0 && picked < rows.length;
+    loadThumbnails();
+  }
+  function selectable(item, desc, visual) {
+    return `<label class="qs-item"><input type="checkbox" data-pick="${esc(item.id)}" ${chosen().has(item.id) ? 'checked' : ''}>
+      ${visual}<span class="qs-copy"><span class="qs-name">${esc(item.name ?? item.title)}</span>${sub(desc)}</span></label>`;
+  }
+  function footer(summary, actions) {
+    get('foot').innerHTML = `<div>${summary}</div>${row(actions)}`;
+  }
+  function libraryPage() {
+    const list = [...library.values()];
+    const media = list.filter(x => x.kind === kind);
+    const tabs = Object.entries(kinds).map(([id, name]) => btn('kind', icon(id) + name +
+      `<small>${list.filter(x => x.kind === id).length}</small>`, 'qs-tab', attr(id) + ` aria-pressed="${kind === id}"`)).join('');
+    const intro = mode === 'library' ? row(tabs) : '<div><h2>选择文章</h2>' + sub('从文章库选择一篇或多篇，可跨页勾选。') + '</div>';
+    const importText = { article: '批量导入', photos: '导入一组图片', video: '导入视频' };
+    get('head').innerHTML = pad(intro + row((kind === 'article' ? btn('new', icon('plus') + '写文章') : '') +
+      primary('import', icon('up') + importText[kind])));
+    const folders = [...new Set(media.map(x => x.folder))].sort();
+    if (!folders.includes(folder)) folder = '';
+    get('filters').innerHTML = `<div class="qs-row qs-tools">${search('搜索标题、话题、分组或编号')}
+      <select id="qs-folder-filter" aria-label="按分组筛选">${option('', '全部分组', folder) + folders.map(x => option(x, x, folder)).join('')}</select>
+      ${check('only', '只看已选', only)}</div>`;
+    const selection = chosen();
+    const hints = { article: '导入 TXT 或 Markdown，每个文件生成一篇文章，自动识别标题和话题。', photos: '一次导入一组图片，按文件名排序，可添加标题、配文和话题。', video: '支持批量选择视频，每个文件独立入库。' };
+    const blank = media.length ? empty('没有符合条件的素材', '', link('reset', '清空筛选')) : empty(kinds[kind] + '还没有素材', hints[kind], link(kind === 'article' ? 'new' : 'import', kind === 'article' ? '粘贴第一篇文章' : importText[kind]));
+    paginate(media.filter(x => (!folder || folder === x.folder) && (!only || selection.has(x.id)) &&
+      matches(x.id, x.title, ...x.topics, x.folder)), x => {
+      const size = kind === 'article' ? x.characters + ' 字' : kind === 'photos' ? x.fileCount + ' 张图片' : '视频文件';
+      const desc = [x.id.slice(0,8), size, ...x.topics.map(t => '#' + t)].join('  ·  ');
+      return `<div class="qs-entry">${selectable(x, desc, badge(kind, x.cover))}
+        <small class="qs-file">${esc(x.folder)}</small><small class="qs-time">${date(x.updated)}</small>${link('edit', '编辑', x.id)}</div>`;
+    }, blank, true);
+    let summary = '已选 ' + count(selection.size) + ' 条' + (selection.size ? link('clear', '清空') : '');
+    if (kind !== 'article') summary += sub('图片和视频仅保存本机文件路径，暂不支持自动发布。');
+    const tools = mode === 'library' && selection.size ? link('move','移动分组') + btn('remove', '移除所选', 'qs-link qs-danger') : '';
+    footer(summary, tools + (kind !== 'article' ? '' : primary('accounts', (mode === 'library' ? '去发布' : '选择平台与账号') + icon('go'), !selection.size)));
+  }
+
+  function accountsPage() {
+    get('head').innerHTML = pad('<div><h2>选择平台与账号</h2>' + sub('使用环境中当前登录的百家号。请确认环境名与登录账号一致，发布期间不要切换登录。') + '</div>' + logo);
+    get('filters').innerHTML = `<div class="qs-row qs-tools">${search('搜索环境名、备注或编号')}${check('only','只看已选',only)}</div>`;
+    paginate([...accounts.values()].filter(x => (!only || targets.has(x.id)) && matches(x.name, x.notes, x.id)), x =>
+      `<div class="qs-entry">${selectable(x, [x.id.slice(0, 8), x.notes].filter(Boolean).join(' · '), badge('user'))}${logo}${link('open', '查看环境', x.id)}</div>`,
+      accounts.size ? empty('没有匹配的环境', '', link('reset', '清空筛选')) :
+        empty('还没有百家号环境', '请在环境中选择百家号预设并登录，再回到这里继续。', link('environments', '前往环境')), true);
+    footer('已选 ' + count(picks.article.size) + ' 篇文章 · ' + count(targets.size) + ' 个账号' + (targets.size ? link('clear','清空账号') : ''),
+      btn('back','上一步') + primary('information','检查必填信息' + icon('go'), !targets.size));
+  }
+
+  function informationPage() {
+    const articles = selectedArticles().map(x => {
+      const edit = edits.get(x.id);
+      const draft = edit ? { ...x, ...edit, characters: edit.body.length } : x;
+      const problem = draft.title.length < 2 || draft.title.length > TITLE_LIMIT ? '标题需 2–30 字' :
+        !draft.characters || draft.characters > BODY_LIMIT ? '请检查正文长度' : '';
+      return { ...draft, problem };
+    });
+    const missing = articles.filter(x => x.problem).length;
+    const bare = articles.filter(x => !x.cover).length;
+    get('head').innerHTML = pad('<div><h2>核对百家号文章信息</h2>' + sub('标题 2–30 字，正文含话题最多 40,000 字。按纯文本提交，保留换行。') + '</div>' +
+      status(missing ? missing + ' 篇需修改' : '标题和正文已填写', missing ? 'qs-problem' : '')) +
+      `<div class="qs-rule"><div class="qs-summary"><div><strong>批量封面</strong>${sub('仅用于 ' + bare + ' 篇未指定封面的文章，不改变素材库。')}</div>
+        ${row((fallbackCover ? thumb(fallbackCover) + link('clear-default','移除') : '') + btn('cover-default', fallbackCover ? '更换封面' : '选择共用封面'))}</div>
+        ${check('topics','在正文末尾追加已识别的 #话题# 文本（可选）',addTopics)}
+        ${bare && !fallbackCover ? sub('未配图的文章将尝试使用无图模式。若账号要求封面，任务会暂停，建议提前选择。') : ''}</div>`;
+    get('filters').innerHTML = `<div class="qs-row qs-tools">${search('搜索标题、话题或编号')}${check('only','只看需修改',only)}</div>`;
+    paginate(articles.filter(x => (!only || x.problem) && matches(x.id, x.title, ...x.topics)), x =>
+      `<div class="qs-entry"><div class="qs-item">${badge('article', x.cover || fallbackCover)}
+        <span class="qs-copy"><span class="qs-name">${esc(x.title)}</span>${sub([x.characters + ' 字', x.cover ? '独立封面' : fallbackCover ? '共用封面' : '无封面', ...x.topics.map(t => '#' + t)].join(' · '))}</span></div>
+        ${status(x.problem || (edits.has(x.id) ? '本批已调整' : '沿用素材'), x.problem ? 'qs-problem' : '')}${link('tune','调整',x.id)}</div>`,
+      empty('没有匹配的稿件', '', link('reset', '清空筛选')));
+    footer('共 ' + count(articles.length) + ' 篇 · ' + count(targets.size) + ' 个账号', btn('back','上一步') + primary('review','核对任务' + icon('go'), !!missing));
+  }
+  async function makePreview(keepFilter = false) {
+    const input = {
+      articles: selectedArticles().map(({ id, revision }) => ({ id, revision, edit: edits.get(id) })),
+      accounts: [...targets], mode: spread, overrides, addTopics, fallbackCover
+    };
+    preview = await request('preview', input);
+    if (keepFilter) draw();
+    else show('send', 3);
+  }
+  function reviewPage() {
+    const tasks = preview.tasks;
+    const total = tasks.length;
+    const used = new Set(tasks.map(x => x.profileId)).size;
+    const duplicates = tasks.filter(x => x.duplicate).length;
+    const assignment = targets.size > 1 ? `<select id="qs-spread" aria-label="分配方式">
+       ${option('round','账号轮流发 · 每篇一次',spread)}${option('all','每个账号都发全部文章',spread)}</select>` : logo;
+    const detail = spread === 'all' ? '每个账号都会发布相同的一组文章。请确认平台允许重复分发。' :
+      '每篇仅投一个账号。可为单篇更换账号。' + (targets.size > used ? '另有 ' + (targets.size - used) + ' 个账号未分配到文章。' : '');
+    get('head').innerHTML = pad('<div><h2>核对任务</h2>' + sub(detail) + '</div>' + assignment) +
+      (duplicates ? note(duplicates + ' 条任务在同一环境已有记录。请更换账号或返回移除重复素材。') : '');
+    get('filters').innerHTML = `<div class="qs-row qs-tools">${search('搜索文章、账号或编号')}${check('only','只看重复',only)}</div>`;
+    paginate(tasks.filter(t => (!only || t.duplicate) && matches(t.mediaId, t.title, t.profileName, t.profileId)), t =>
+      `<div class="qs-entry"><div class="qs-item">${badge('article')}<div class="qs-copy"><span class="qs-name">${esc(t.title)}</span>
+        ${sub(t.size + ' 字 · ' + (t.cover ? '单图' : '无图') + ' · 百家号 → ' + t.profileName + ' · ' + t.profileId.slice(0,8))}</div></div>
+        ${t.duplicate ? status('已有任务','qs-problem') : ''}<div class="qs-actions">${link('inspect','看全文',t.mediaId)}
+        ${spread === 'round' && targets.size > 1 ? link('assign','改账号',t.mediaId) : ''}</div></div>`,
+      empty('没有匹配的任务', '', link('reset','清空筛选')));
+    footer('共 ' + count(total) + ' 条任务 · ' + used + ' 个账号' + sub('确认后立即按整批执行，包含其他页和筛选外的任务。'),
+      btn('back','上一步') + primary('confirm',icon('send') + '确认并自动发布 ' + total + ' 条',!!duplicates));
+  }
+
+  const jobNames = { queued:'等待中', preparing:'准备中', submitting:'提交中', submitted:'已提交', verify:'待核实', blocked:'待处理', cancelled:'已取消' };
+  function historyRow(x) {
+    const issue = ['blocked','verify'].includes(x.state);
+    const account = x.profileName + ' · ' + x.profileId.slice(0,8);
+    const tools = issue ? link('open','查看账号',x.profileId) + (x.state === 'blocked' ?
+      link('retry','重试',x.id) + link('skip','取消此条',x.id) : link('resolve','核实结果',x.id)) : '';
+    return `<div class="qs-entry"><div class="qs-copy"><span class="qs-name">${esc(x.title)}</span>
+      ${sub([account, x.receipt, x.note].filter(Boolean).join(' · '))}</div>
+      ${status(jobNames[x.state], issue ? 'qs-problem' : x.state === 'submitted' ? '' : 'qs-muted')}
+      ${tools ? '<div class="qs-actions">' + tools + '</div>' : ''}</div>`;
+  }
+  async function history() {
+    const token = ++historyToken;
+    const { batches, fault } = await request('batches');
+    if (token !== historyToken) return;
+    updateCount(batches);
+    const current = batches.find(b => b.id === batch) || batches[0];
+    if (!current) {
+      get('head').innerHTML = get('filters').innerHTML = '';
+      get('list').innerHTML = empty('暂无发布记录','确认发布后，可在这里查看每篇文章的提交结果。');
+      return footer('还没有批次', primary('new-batch','新建发布'));
+    }
+    batch = current.id;
+    const result = await request('jobs', { batch, page, search: query, problems: only });
+    if (token !== historyToken) return;
+    page = result.page;
+    const { sent, total, cancelled, blocked, uncertain, paused, running } = current;
+    const left = total - sent - cancelled;
+    const issues = blocked + uncertain;
+    const phase = !left ? (cancelled ? '已结束' : '全部已提交') : paused ? '已暂停' : running ? '执行中' : issues ? '待处理' : '排队中';
+    const picker = `<select id="qs-batches" aria-label="选择发布批次">${batches.map(b => option(b.id,
+      date(b.created) + ' · ' + b.id.slice(0,6) + ' · ' + b.sent + '/' + b.total + ' 已提交' + (b.uncertain + b.blocked ? ' · 有异常' : ''), batch)).join('')}</select>`;
+    get('head').innerHTML = pad(row('<h2>发布记录</h2>' + status(phase, issues ? 'qs-problem' : '')) + picker) +
+      `<div class="qs-rule"><div class="qs-summary"><span>已提交 ${count(sent)} / ${total} 条</span><small>待处理 ${blocked} · 待核实 ${uncertain} · 已取消 ${cancelled}</small></div>
+      <progress aria-label="已结束任务" max="${total}" value="${sent+cancelled}"></progress>
+      ${sub(issues ? '异常账号的后续任务已暂停，其他账号可继续。请先核实平台记录，再处理待核实任务。' :
+        !left ? '已提交表示平台接收了稿件，审核及公开状态请以百家号为准。' :
+          paused ? '继续后执行尚未提交的任务。' : '请保持栖页运行。若账号在其他批次有未解决的问题，请先处理该批次。')}</div>` + (fault ? note(fault) : '');
+    if (!get('filters').querySelector('#qs-query') || get('filters').dataset.history !== batch) {
+      get('filters').dataset.history = batch;
+      get('filters').innerHTML = `<div class="qs-row qs-tools">${search('搜索标题或账号')}${check('only','只看异常',only)}</div>`;
+    }
+    get('list').innerHTML = (result.rows.map(historyRow).join('') || empty('没有符合条件的任务', '', link('reset','清空筛选'))) + paging(result.total);
+    footer(logo + sub('批次 ' + batch.slice(0,8)), (left ? btn('cancel','取消未提交') +
+      btn(paused ? 'resume' : 'pause', paused ? '继续执行' : '暂停批次') : '') + primary('new-batch', '新建发布'));
+  }
+  let historyTimer;
+  api?.onStudioChanged?.(() => {
+    if (!active) return;
+    clearTimeout(historyTimer);
+    historyTimer = setTimeout(() => {
+      if (!active) return;
+      if (mode === 'history') history().catch(errorMessage);
+      else request('batches').then(({batches}) => updateCount(batches)).catch(errorMessage);
+    },100);
+  });
+
+  function openModal(title, content, buttons, data = {}) {
+    modal = data;
+    dialog.innerHTML = pad('<h2 id="qs-dialog-title">' + esc(title) + '</h2>' + btn('dismiss','关闭','qs-link')) +
+      `<div class="qs-form">${content}</div><div class="qs-errors" id="qs-errors" role="alert"></div>
+       <footer class="qs-pad">${buttons}</footer>`;
+    dialog.showModal();
+    loadThumbnails();
+  }
+  function coverControl() {
+    get('editor-cover').innerHTML = (modal.item.cover ? thumb(modal.item.cover) + link('erase-cover','移除') : '<small>未指定封面</small>') +
+      btn('cover-item', modal.item.cover ? '更换封面' : '添加封面') + '<small>JPG 或 PNG，最大 5 MB</small>';
+    loadThumbnails();
+  }
+  async function edit(id, tune = false, item) {
+    const original = item || (id ? await request('read', id) : { kind: 'article', title: '', folder, topics: [], body: '', files: [] });
+    const x = tune ? { ...original, ...edits.get(id) } : original;
+    const article = x.kind === 'article';
+    const field = (key, label, value, placeholder, max, full = false) => `<label class="qs-field ${full ? 'qs-full' : ''}">
+      ${label}<input id="qs-${key}" value="${esc(value)}" placeholder="${esc(placeholder)}" maxlength="${max}"></label>`;
+    const files = x.files.map((f, i) => `<div class="qs-summary"><small>${esc(f.path)}</small>
+      ${id ? link('reveal','显示文件',i) : ''}</div>`).join('');
+    const title = tune ? '仅调整本批文章' : id ? '编辑素材' : article ? '写文章' : '添加图文';
+    const fields = field('title-input','标题',x.title,article && !id ? '留空自动提取' : '输入标题',500,tune) +
+      (tune ? '' : field('folder','素材分组',x.folder,'未分组',50)) +
+      `<label class="qs-field qs-full">${article ? '正文' : x.kind === 'photos' ? '配文' : '视频描述'}
+        <textarea id="qs-body" rows="8" maxlength="150000" placeholder="${article ? '粘贴正文，可包含标题和话题' : '选填'}">${esc(x.body)}</textarea></label>` +
+      field('tags','话题 · 可选，最多 5 个',x.topics.join('，'), '用逗号分隔',250,true) +
+      (article ? '<div id="qs-editor-cover" class="qs-full qs-row"></div>' : '') +
+      (files ? `<div class="qs-full">${files}</div>` : '') +
+      (tune ? '<small class="qs-full">调整仅适用于本次任务，库内原稿保持不变。</small>' : '');
+    openModal(title,fields,(tune && edits.has(id) ? link('inherit','恢复原稿') : '') +
+      btn('dismiss','取消') + primary('save',tune ? '保存本次调整' : '保存到素材库'), { item: x, tune });
+    if (article) coverControl();
+    get(!id && article ? 'body' : 'title-input').focus();
+  }
+  async function saveEdit() {
+    const x = modal.item;
+    const body = get('body').value.trim();
+    const title = get('title-input').value.trim();
+    const tags = get('tags').value.trim();
+    const extracted = !x.id && x.kind === 'article' ? analyzeArticle(body, { title: title || undefined }) : null;
+    const draft = { title: title || extracted?.title || '', body: extracted?.body ?? body, cover: x.cover || '',
+      topics: tags ? normalizeTopics(tags) : extracted?.topics || [] };
+    if (!draft.title || (!draft.body && x.kind === 'article')) throw new Error('请填写标题和正文。');
+    if (modal.tune) edits.set(x.id, draft);
+    else {
+      const next = { ...x, ...draft, folder: get('folder').value.trim() };
+      const [id] = await request('save', [next]);
+      edits.delete(id);
+      if (mode === 'send' && !x.id) picks.article.add(id);
+      await refresh();
+      if (!x.id) resetSearch();
+    }
+    dialog.close();
+    draw();
+  }
+  async function importFiles(files) {
+    if (!files.length) return;
+    if (files.length > 2000) throw new Error('一次最多导入 2,000 份素材。');
+    const group = folder;
+    const kind = importKind;
+    const items = [];
+    if (kind === 'article') {
+      if (files.some(f => f.size > 2 * 1024 * 1024 || !/\.(txt|md|markdown)$/i.test(f.name)) ||
+        files.reduce((sum,f) => sum + f.size,0) > 64 * 1024 * 1024) throw new Error('每个 TXT 或 Markdown 文件最大 2 MB，每批最多 64 MB。');
+      for (const file of files) {
+        const buf = await file.arrayBuffer();
+        let source;
+        const bytes = new Uint8Array(buf);
+        const charset = bytes[0] === 255 && bytes[1] === 254 ? 'utf-16le' : bytes[0] === 254 && bytes[1] === 255 ? 'utf-16be' : 'utf-8';
+        try { source = new TextDecoder(charset,{fatal:true}).decode(buf); }
+        catch { source = new TextDecoder('gb18030',{fatal:true}).decode(buf); }
+        const article = analyzeArticle(source, { filename: file.name });
+        if (!article.body || article.body.includes('\0')) throw new Error(file.name + ' 没有可用正文，本批未导入。');
+        items.push({ ...article, kind, folder: group });
+      }
+    } else {
+      const media = files.sort((a,b) => a.name.localeCompare(b.name,'zh-CN',{numeric:true})).map(f => {
+        const path = api.filePath(f);
+        if (!path) throw new Error('未能读取文件路径，请从本机选择。');
+        return { path, size:f.size };
+      });
+      const item = i => ({ kind, folder: group, title: files[i].name.replace(/\.[^.]+$/, ''), body:'', topics:[],
+        files: kind === 'photos' ? media : [media[i]] });
+      if (kind === 'photos') {
+        if (media.length > 200) throw new Error('每组最多 200 张图片。');
+        return edit(null,false,item(0));
+      }
+      items.push(...media.map((_, i) => item(i)));
+    }
+    const ids = await request('save',items);
+    if (mode === 'send' && kind === 'article') ids.forEach(id => picks.article.add(id));
+    await refresh();
+    resetSearch();
+    draw();
+    notify('已导入 ' + ids.length + ' 条素材。');
+  }
+
+  function options(text = '') {
+    const matches = [...targets].map(id => accounts.get(id)).filter(p =>
+      [p.name, p.notes, p.id].join(' ').toLowerCase().includes(text.trim().toLowerCase()));
+    get('options').innerHTML = matches.slice(0,100).map(p => btn('choose',esc(p.name) + ' · ' + p.id.slice(0,8),
+      '', attr(p.id) + ` aria-pressed="${p.id === modal.profileId}"`)).join('') +
+      (matches.length > 100 ? sub('仅显示前 100 个账号，请搜索缩小范围。') : !matches.length ? sub('未找到账号') : '');
+  }
+  function decide(title, info, buttons, id) {
+    openModal(title, `<p class="qs-full">${esc(info)}</p>`, btn('dismiss','返回') + buttons, { batch, id: Number(id) });
+  }
+  async function changeJob(action, id, targetBatch = batch) {
+    await request('control', { action, batch: targetBatch, id: Number(id) });
+    if (dialog.open) dialog.close();
+    await history();
+  }
+  async function click(key, id) {
+    switch (key) {
+      case 'mode':
+        if (mode !== id) { await refresh(); show(id); }
+        break;
+      case 'kind': kind = id; resetSearch(); draw(); break;
+      case 'new-batch': await refresh(); show('send'); break;
+      case 'reset': resetSearch(); get('filters').dataset.history = ''; draw(); break;
+      case 'previous': case 'next':
+        page += key === 'next' ? 1 : -1;
+        pane.scrollTop = 0;
+        draw();
+        break;
+      case 'new': case 'edit': case 'tune': return edit(id, key === 'tune');
+      case 'import':
+        importKind = kind;
+        get('import').accept = fileTypes[kind];
+        get('import').value = '';
+        get('import').click();
+        break;
+      case 'cover-item': case 'cover-default':
+        coverTarget = key;
+        get('cover').value = '';
+        get('cover').click();
+        break;
+      case 'erase-cover': modal.item.cover = ''; coverControl(); break;
+      case 'clear-default': fallbackCover = ''; draw(); break;
+      case 'reveal': return request('reveal', { id:modal.item.id, index:Number(id) });
+      case 'dismiss': dialog.close(); break;
+      case 'save': return saveEdit();
+      case 'inherit': edits.delete(modal.item.id); dialog.close(); draw(); break;
+      case 'move':
+        openModal('移动 ' + chosen().size + ' 条素材',
+          '<label class="qs-field qs-full">目标分组<input id="qs-move-folder" maxlength="50" placeholder="输入已有分组或新名称，留空移至未分组"></label>',
+          btn('dismiss','取消') + primary('move-files','确认移动'));
+        get('move-folder').focus();
+        break;
+      case 'move-files':
+        await request('regroup',{ ids:[...chosen()],folder:get('move-folder').value.trim() });
+        dialog.close();
+        await refresh(); resetSearch(); draw();
+        break;
+      case 'remove':
+        decide('从素材库移除所选内容？','将移除 ' + chosen().size + ' 条素材。原始文件和已确认的发布任务会保留。',
+          btn('delete','确认移除','button-secondary qs-danger'));
+        break;
+      case 'delete':
+        await request('remove',[...chosen()]);
+        for (const id of chosen()) edits.delete(id);
+        chosen().clear();
+        dialog.close();
+        await refresh(); resetSearch(); draw();
+        break;
+      case 'all': for (const x of filtered) chosen().add(x.id); draw(); break;
+      case 'clear':
+        chosen().clear(); only = false;
+        if (step === 1) { overrides = {}; spread = 'round'; }
+        else if (kind === 'article') resetBatch();
+        draw();
+        break;
+      case 'open': return action('openProfile',id);
+      case 'environments': return action('showOverview','environment');
+      case 'accounts': await refresh(); if (picks.article.size) show('send',1); break;
+      case 'information': show('send',2); break;
+      case 'back': show('send',step - 1); break;
+      case 'review': return makePreview();
+      case 'inspect': {
+        const draft = await request('review',{ id:preview.id,mediaId:id });
+        openModal(draft.title,(draft.cover ? thumb(draft.cover) : '') + `<div class="qs-body qs-full">${esc(draft.body)}</div>`,btn('dismiss','返回核对'));
+        break;
+      }
+      case 'assign': {
+        const task = preview.tasks.find(t => t.mediaId === id);
+        openModal('更换目标账号',`<input class="qs-full" type="search" id="qs-find" aria-label="搜索账号" placeholder="搜索账号名称、备注或编号">
+          <div id="qs-options" class="qs-full"></div>`,link('restore-assignment','恢复轮流分配'),task);
+        options();
+        get('find').focus();
+        break;
+      }
+      case 'choose': case 'restore-assignment': {
+        const before = overrides;
+        overrides = { ...before };
+        if (key === 'choose') overrides[modal.mediaId] = id;
+        else delete overrides[modal.mediaId];
+        try { await makePreview(true); dialog.close(); }
+        catch (err) { overrides = before; throw err; }
+        break;
+      }
+      case 'confirm':
+        if (step !== 3 || mode !== 'send' || !preview || preview.tasks.some(t => t.duplicate)) break;
+        batch = await request('confirm', preview.id);
+        picks.article.clear(); resetBatch();
+        get('filters').innerHTML = get('head').innerHTML = get('foot').innerHTML = '';
+        get('list').innerHTML = empty('正在读取任务进度…');
+        show('history');
+        break;
+      case 'pause': case 'resume': case 'retry': case 'skip': return changeJob(key,id);
+      case 'cancel':
+        decide('取消未提交的任务？','整批尚未提交的任务都会取消。已发出的提交请求无法撤回，待核实的任务仍会保留。',
+          btn('stop-batch','取消未提交','button-secondary qs-danger'));
+        break;
+      case 'resolve':
+        decide('核实百家号提交结果','请先查看该账号的作品记录。仅在明确没有提交时，才能取消这条任务并重新分配。',
+          btn('discard','已核实未提交，取消此条') + primary('acknowledge','已核实已提交'), id);
+        break;
+      case 'stop-batch': case 'discard': case 'acknowledge':
+        return changeJob(key === 'stop-batch' ? 'cancel' : key, modal.id, modal.batch);
+    }
+  }
+
+  function setPicked(id, on) {
+    const set = chosen();
+    if (on) set.add(id);
+    else {
+      set.delete(id);
+      if (set === targets) {
+        for (const [media, profile] of Object.entries(overrides)) if (profile === id) delete overrides[media];
+        if (targets.size < 2) spread = 'round';
+      } else if (set === picks.article) {
+        delete overrides[id];
+        edits.delete(id);
+        if (set.size === 0) resetBatch();
+      }
+    }
+  }
+  root.addEventListener('click', event => {
+    const button = event.target.closest('button[data-do]');
+    if (button && !button.disabled) guarded(() => click(button.dataset.do,button.dataset.id));
+  });
+  root.addEventListener('input', event => {
+    const target = event.target;
+    if (target.id === 'qs-find') return options(target.value);
+    if (target.id !== 'qs-query' || busy) return;
+    query = target.value;
+    page = 0;
+    if (mode === 'history') return void history().catch(errorMessage);
+    const cursor = target.selectionStart;
+    draw();
+    get('query').focus({preventScroll:true});
+    get('query').setSelectionRange(cursor, cursor);
+  });
+  root.addEventListener('change', event => {
+    const field = event.target;
+    guarded(async () => {
+      if (field.dataset.pick) setPicked(field.dataset.pick, field.checked);
+      else switch (field.id) {
+        case 'qs-only': only = field.checked; page = 0; break;
+        case 'qs-page': for (const x of rows) setPicked(x.id, field.checked); break;
+        case 'qs-folder-filter': folder = field.value; page = 0; break;
+        case 'qs-import': return importFiles([...field.files]);
+        case 'qs-cover': {
+          const file = field.files[0];
+          if (!file) return;
+          if (file.size > 5242880 || !['image/jpeg','image/png'].includes(file.type)) throw new Error('请使用 5 MB 以内的 JPG 或 PNG 封面。');
+          const id = await request('cover',new Uint8Array(await file.arrayBuffer()));
+          if (coverTarget === 'cover-item') { modal.item.cover = id; coverControl(); return; }
+          fallbackCover = id;
+          break;
+        }
+        case 'qs-topics': addTopics = field.checked; break;
+        case 'qs-spread': {
+          const previous = spread;
+          spread = field.value;
+          try { return await makePreview(); }
+          catch (error) { spread = previous; draw(); throw error; }
+        }
+        case 'qs-batches': batch = field.value; resetSearch(); break;
+        default: return;
+      }
+      draw();
+    });
+  });
+
+  return {
+    render(currentPage, profiles) {
+      if (currentPage !== 'publishing') { active = false; historyToken++; return; }
+      const signature = JSON.stringify(profiles.map(p => [p.id,p.name,p.notes]));
+      if (active && lastProfiles === signature) return;
+      active = true;
+      lastProfiles = signature;
+      guarded(async () => {
+        await refresh();
+        if (mode === 'send' && step >= 2 && !targets.size) show('send',1);
+        else if (mode === 'send' && step === 3) {
+          // Returning from an environment must not silently change a reviewed assignment.
+          preview = null;
+          show('send',2);
+        } else draw();
+      });
+    }
+  };
+};

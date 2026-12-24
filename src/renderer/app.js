@@ -18,6 +18,7 @@
     { name: 'pink', value: '#ca7181' },
   ];
   const iconPaths = {
+    send: ['m21 3-6 18-4-8-8-4ZM11 13 21 3'],
     plus: ['M12 5v14M5 12h14'],
     home: ['m3 10 9-7 9 7v10h-6v-6H9v6H3Z'],
     grid: ['M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z'],
@@ -74,6 +75,7 @@
   let diagnosticsBusy = false;
   let diagnosticsTimer = null;
   let diagnosticsPollGeneration = 0;
+  const studio = window.createStudioController({ api, notify, action });
   const navigation = window.createNavigationController({ api, notify });
   window.getNavigationPreferences = () => navigation.preferences();
 
@@ -666,7 +668,7 @@
     $('directory-navigation').setAttribute('aria-current', directory.inert ? 'false' : 'page');
     if (revealDirectory) navigation.restoreDirectoryScroll();
     $('browser-view').inert = !tab;
-    for (const name of ['home', 'environment', 'settings']) {
+    for (const name of ['home', 'environment', 'publishing', 'settings']) {
       const button = $(`${name}-navigation`);
       button.classList.toggle('active', page === name);
       button.setAttribute('aria-current', page === name ? 'page' : 'false');
@@ -700,6 +702,7 @@
     renderTabs();
     renderNavigation();
     renderHomeOverview();
+    studio.render(currentPage(), state.profiles);
     $('persistence-warning').hidden = !state.persistenceWarning;
     $('persistence-warning').textContent = state.persistenceWarning || '';
     $('data-path-detail').textContent = state.dataPath || '尚未取得保存位置';
@@ -1020,6 +1023,7 @@
   $('custom-platform').addEventListener('change', () => { if ($('custom-platform').checked) choosePlatform(null); });
   $('profile-url').addEventListener('input', () => { if (selectedPlatformId === null) customUrlDraft = $('profile-url').value; });
   $('home-navigation').addEventListener('click', () => action('showOverview', 'home'));
+  $('publishing-navigation').addEventListener('click', () => action('showOverview', 'publishing'));
   $('settings-navigation').addEventListener('click', () => action('showOverview', 'settings'));
   $('home-enter').addEventListener('click', async () => {
     await action('enterWorkspace');

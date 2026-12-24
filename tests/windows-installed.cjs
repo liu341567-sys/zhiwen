@@ -398,7 +398,7 @@ async function main() {
     const creationLayout = await assertInstalledCreationLayout(shell, accountPage, outputDirectory);
     const nativeToken = await accountPage.evaluate(() => window.__navigationToken = crypto.randomUUID());
     assert.deepEqual(await shell.locator('.global-navigation button').evaluateAll(buttons => buttons.map(button => button.id)),
-      ['home-navigation', 'environment-navigation', 'settings-navigation']);
+      ['home-navigation', 'environment-navigation', 'publishing-navigation', 'settings-navigation']);
     assert.equal(fs.existsSync(path.join(path.dirname(executable), 'resources', 'media')), false);
 
     assert.equal((await shell.evaluate(() => browserAPI.getState())).activeId, id);
@@ -419,6 +419,15 @@ async function main() {
     const railWidth = width => shell.waitForFunction(width => document.querySelector('.global-navigation').offsetWidth === width, width);
     await railWidth(64);
     assert.equal(await shell.locator('#secondary-sidebar').isVisible(), true);
+    await shell.locator('#publishing-navigation').click();
+    await shell.locator('#qs-list .qs-empty').waitFor();
+    assert.equal(await shell.locator('#secondary-sidebar').isVisible(), false);
+    await shell.locator('#qiye-studio [data-do=new]').first().click();
+    await shell.locator('#qs-body').fill('# 安装版素材检查\n\n重启后需要保留的正文。');
+    await shell.locator('#qs-dialog [data-do=save]').click();
+    await shell.locator('#qs-list .qs-name').waitFor();
+    assert.equal(await shell.locator('#qs-list .qs-name').innerText(), '安装版素材检查');
+    await shell.screenshot({ path: path.join(outputDirectory, 'installed-studio.png') });
     const settings = shell.locator('#settings-navigation');
     await settings.click();
     await shell.locator('#settings-view').waitFor({ state: 'visible' });
@@ -513,6 +522,10 @@ async function main() {
     assert.equal(manifest.profiles[1].startUrl, preset.launchUrl);
     instance = await launch(executable, dataDirectory);
     const restored = await instance.shell.evaluate(() => window.browserAPI.getState());
+    const [article] = await instance.shell.evaluate(() => window.browserAPI.studio('list'));
+    assert.equal(article.title,'安装版素材检查');
+    assert.equal((await instance.shell.evaluate(id => window.browserAPI.studio('read', id), article.id)).body,'重启后需要保留的正文。');
+    assert.deepEqual((await instance.shell.evaluate(() => window.browserAPI.studio('batches'))).batches,[]);
     assert.equal(Object.hasOwn(restored.uiPreferences, 'sidebarCollapsed'), false);
     await instance.shell.locator('#environment-navigation').click();
     await instance.shell.locator('#overview-view').waitFor({ state: 'visible' });
