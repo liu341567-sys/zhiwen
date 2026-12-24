@@ -133,8 +133,14 @@ async function prepare(inspector, { url, title, body, jpeg }) {
     if (field.isContentEditable) {
       // Lexical consumes the browser editing event and reconciles its own DOM.
       // Replacing innerHTML would bypass its state and lose the title on blur.
-      if (document.activeElement !== field) throw new Error('标题框未能获得焦点。');
-      document.getSelection().selectAllChildren(field);
+      // Wait for the editor to reconcile the caret on selectionchange.
+      // Writing in the focus task can be discarded on the next render.
+      const selection = document.getSelection();
+      selection.collapse(field.querySelector('p') || field, 0);
+      await delay(100);
+      check();
+      if (document.activeElement !== field || getEditor()?.field !== field || readTitle(field) || hasMedia(field) ||
+          !selection.isCollapsed || !field.contains(selection.anchorNode)) throw new Error('标题框焦点或内容发生变化，已停止写入。');
       document.execCommand('insertText', false, title);
     } else {
       const prototype = field.tagName === 'INPUT' ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;

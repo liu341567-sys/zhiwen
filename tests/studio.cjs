@@ -53,8 +53,9 @@ const fixture = `<!doctype html><meta charset="utf-8">
     }
   </script>`;
 
-// A Lexical title + standalone UEditor frame and a separate cover panel.
-// This does not match the old .input-box/.edui-editor selectors.
+// Load a real editor from the pinned test-only dependency. Read its model
+// when submitting, since DOM text alone can be discarded by reconciliation.
+const lexical = fs.readFileSync(path.join(root,'node_modules/lexical/Lexical.prod.mjs')).toString('base64');
 const modern = `<!doctype html><meta charset="utf-8">
   <style>body{padding:24px;width:420px} [contenteditable]{padding:8px;border:1px solid #ddd;min-height:30px} iframe{width:100%;height:200px}</style>
   <input type="search" placeholder="不要记录搜索内容">
@@ -72,10 +73,20 @@ const modern = `<!doctype html><meta charset="utf-8">
     </div>
   </div>
   <button data-testid="publish-btn" onclick="post()">发布</button>
+  <script type="module">
+    import {createEditor,$getRoot,$getSelection,CONTROLLED_TEXT_INSERTION_COMMAND,COMMAND_PRIORITY_EDITOR}
+      from 'data:text/javascript;base64,${lexical}';
+    const editor = createEditor({namespace:'FixtureTitle',onError:err=>{throw err}});
+    editor.registerCommand(CONTROLLED_TEXT_INSERTION_COMMAND,event=>{
+      const selection = $getSelection();
+      if (!selection) return false;
+      selection.insertText(typeof event==='string' ? event : event.data);
+      return true;
+    },COMMAND_PRIORITY_EDITOR);
+    editor.setRootElement(document.querySelector('[data-lexical-editor]'));
+    window.lexicalTitle = () => editor.getEditorState().read(()=>$getRoot().getTextContent());
+  </script>
   <script>
-    const field = document.querySelector('[data-lexical-editor]');
-    let typed = false;
-    field.oninput = () => { typed = true; };
     function picture(el) {
       const item = document.createElement('div');
       item.className = 'demo-imgItem demo-selectedItem';
@@ -93,7 +104,7 @@ const modern = `<!doctype html><meta charset="utf-8">
     }
     async function post() {
       const body = document.querySelector('iframe').contentDocument.body.innerText;
-      const data = {title:typed ? field.innerText.trim() : '',body,cookie:document.cookie,bridge:typeof window.browserAPI,cover:!!document.querySelector('.demo-coverImg')};
+      const data = {title:window.lexicalTitle(),body,cookie:document.cookie,bridge:typeof window.browserAPI,cover:!!document.querySelector('.demo-coverImg')};
       await fetch('/pcui/article/publish?callback=bjhpublish',{method:'POST',body:JSON.stringify(data)});
       document.body.insertAdjacentHTML('beforeend','<div role="alert">发布成功</div>');
     }

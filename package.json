@@ -1,7 +1,7 @@
 {
   "name": "qiye-browser",
   "productName": "栖页",
-  "version": "0.3.39",
+  "version": "0.3.40",
   "description": "持久化独立账号环境的桌面浏览器。",
   "main": "src/main.js",
   "license": "UNLICENSED",
@@ -26,6 +26,7 @@
   "devDependencies": {
     "electron": "44.6.0",
     "electron-builder": "26.15.3",
+    "lexical": "0.30.0",
     "playwright-core": "1.63.0"
   },
   "build": {
