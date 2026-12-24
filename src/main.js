@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, WebContentsView, session, ipcMain, dialog, safeStorage, screen, clipboard } = require('electron');
+const { app, BrowserWindow, WebContentsView, session, ipcMain, dialog, safeStorage, screen } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const { UIPreferences } = require('./ui-preferences');
@@ -11,8 +11,6 @@ const { LoginDiagnostics, PAGE_OBSERVATION_SCRIPT } = require('./login-diagnosti
 const platformPresets = require('./platform-presets.json');
 const { platformForPage } = require('./platform-for-page');
 const { PopupPages, needsPopup } = require('./internal-tabs');
-const { ArticleQueue } = require('./article-queue');
-const { EDITOR_URL, isBaijiahaoProfile, prefillBaijiahao, matchBaijiahaoTopics } = require('./baijiahao');
 
 app.setName('栖页');
 if (process.platform === 'win32') app.setAppUserModelId('com.qiye.browser');
@@ -35,7 +33,6 @@ const blockedVaults = new Set();
 const documentStates = new Map();
 const pendingDocumentRestores = new Map();
 let store;
-let articleQueue;
 let vault;
 let mainWindow;
 let landingPage = 'home';
@@ -106,7 +103,6 @@ function snapshot() {
   return {
     revision: ++stateRevision,
     profiles: state.profiles,
-    articleProfiles: state.profiles.filter(isBaijiahaoProfile).map(({ id, name }) => ({ id, name })),
     uiPreferences: uiPreferences.get(),
     platformPresets,
     activeId: state.activeId,
@@ -120,7 +116,6 @@ function snapshot() {
       const url = (usable && wc.getURL()) || fallbackUrl;
       return {
         id, pageId: popup?.id || id, popupActive: Boolean(popup),
-        article: popup?.article || null,
         popupAvailable: Boolean(popup || popupPages?.forEnvironment(id).length),
         title: usable ? wc.getTitle() : '',
         url,
@@ -431,65 +426,6 @@ function activePage() {
   return entry;
 }
 
-function activeArticle(id) {
-  const entry = activePage();
-  if (landingPage !== 'environment' || entry.article?.id !== id) throw new Error('请先打开此任务的百家号创作页。');
-  return { entry, task: articleQueue.task(id) };
-}
-
-function fillArticleEntry(entry, task, automatic = false) {
-  if (entry.articleFill) return entry.articleFill;
-  const wc = entry.view.webContents;
-  const isCurrent = () => !quitting && !wc.isDestroyed() && entry.article?.id === task.id;
-  const isActive = () => isCurrent() && landingPage === 'environment' &&
-    store.getState().activeId === entry.environmentId && popupPages.activePopup(entry.environmentId) === entry && !overlayVisible;
-  if (!isActive()) return 'wrong-page';
-  entry.article.filling = true;
-  emitState();
-  entry.articleFill = (async () => {
-    let result = 'wrong-page';
-    for (let attempt = 0; attempt < (automatic ? 9 : 1) && isActive(); attempt += 1) {
-      result = await prefillBaijiahao(wc, task);
-      if (result !== 'missing' || !automatic) break;
-      await new Promise(resolve => setTimeout(resolve, 220));
-    }
-    if (isCurrent() && result === 'filled') {
-      articleQueue.markPrepared(task.id);
-      const matched = task.topics.length ? await matchBaijiahaoTopics(wc, task.topics, isActive) : [];
-      if (isActive()) entry.article.remainingTopics = task.topics.filter(topic => !matched.includes(topic));
-    }
-    if (isCurrent()) entry.article.fillStatus = result;
-    return result;
-  })().finally(() => {
-    entry.articleFill = null;
-    if (isCurrent()) {
-      entry.article.filling = false;
-      emitState();
-    }
-  });
-  return entry.articleFill;
-}
-
-function autoFillArticle(entry) {
-  const wc = entry.view.webContents;
-  if (quitting || !entry.article || wc.isDestroyed() || wc.getURL() !== EDITOR_URL || wc.isLoadingMainFrame()) return;
-  const task = articleQueue.task(entry.article.id);
-  Promise.resolve(fillArticleEntry(entry, task, true)).catch(() => {
-    if (quitting || entry.article?.id !== task.id) return;
-    entry.article.fillStatus = 'unverified';
-    emitState();
-  });
-}
-
-function articleProfilesFor(ids) {
-  if (!Array.isArray(ids) || !ids.length || ids.length > 50 || new Set(ids).size !== ids.length) {
-    throw new Error('每篇稿件需分配给 1–50 个不同的百家号环境。');
-  }
-  const profiles = ids.map(id => store.get(id));
-  if (!profiles.every(isBaijiahaoProfile)) throw new Error('请选择百家号环境。');
-  return profiles;
-}
-
 function registerIPC() {
   const managerRequest = event => {
     if (quitting || !mainWindow || event.sender !== mainWindow.webContents ||
@@ -563,8 +499,7 @@ function registerIPC() {
     finally { event.returnValue = true; }
   });
   const serialized = new Set(['create', 'update', 'move', 'open', 'close', 'delete', 'overview', 'workspace', 'navigate', 'back', 'forward', 'reload',
-    'toggle-popup', 'diagnostics-start', 'diagnostics-stop', 'diagnostics-save', 'article-add', 'article-add-batch',
-    'article-reassign', 'article-open', 'article-remove']);
+    'toggle-popup', 'diagnostics-start', 'diagnostics-stop', 'diagnostics-save']);
   const handle = (name, action) => ipcMain.handle(`browser:${name}`, async (event, ...args) => {
     if (quitting || !mainWindow || event.sender !== mainWindow.webContents ||
         event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error('此页面无权管理环境');
@@ -625,7 +560,7 @@ function registerIPC() {
     store.remove(id);
   });
   handle('overview', (page = 'environment') => {
-    if (!['home', 'environment', 'publishing', 'settings'].includes(page)) throw new Error('无效的导航页面');
+    if (!['home', 'environment', 'settings'].includes(page)) throw new Error('无效的导航页面');
     const { activeId } = store.getState();
     if (activeId) store.activate(null);
     if (page === 'environment') suspendedEnvironmentId = null;
@@ -638,67 +573,6 @@ function registerIPC() {
     if (store.getState().openIds.includes(suspendedEnvironmentId)) store.activate(suspendedEnvironmentId);
     suspendedEnvironmentId = null;
     landingPage = 'environment';
-  });
-  handle('article-list', () => articleQueue.list());
-  handle('article-add', input => articleQueue.add(input, articleProfilesFor(input?.profileIds)));
-  handle('article-add-batch', batch => {
-    const { id, entries } = batch || {};
-    if (typeof id !== 'string' || !id.trim() || id.length > 64) throw new Error('无效的分配批次。');
-    if (!Array.isArray(entries) || !entries.length || entries.length > 100) throw new Error('请选择 1–100 篇稿件。');
-    return articleQueue.addBatch(entries.map(input => ({ input, profiles: articleProfilesFor(input?.profileIds) })), id);
-  });
-  handle('article-reassign', (id, profileId) => {
-    const task = articleQueue.task(id);
-    if (store.getState().profiles.some(profile => profile.id === task.profileId)) {
-      throw new Error('原环境仍可使用，请按照已确认的分配处理。');
-    }
-    const [profile] = articleProfilesFor([profileId]);
-    return articleQueue.reassign(id, profile);
-  });
-  handle('article-open', async id => {
-    const task = articleQueue.task(id);
-    const profile = store.get(task.profileId);
-    if (!isBaijiahaoProfile(profile)) throw new Error('此任务需要百家号环境。');
-    if (blockedVaults.has(profile.id)) throw new Error('此环境的会话数据暂时无法解密。');
-    const root = await createView(profile.id);
-    if (quitting || blockedVaults.has(profile.id)) throw new Error('暂时无法打开百家号环境。');
-    store.open(profile.id);
-    landingPage = 'environment';
-    suspendedEnvironmentId = null;
-    const existing = popupPages.forEnvironment(profile.id).find(popup => popup.article?.id === id);
-    if (existing) {
-      popupPages.select(existing.id);
-      autoFillArticle(existing);
-    }
-    else {
-      const wc = popupPages.open(profile.id, root.view.webContents, { url: EDITOR_URL, disposition: 'foreground-tab' }, {});
-      const entry = popupPages.entries.get(wc.pageTabId);
-      entry.article = { id, title: task.title, topics: task.topics, remainingTopics: task.topics, filling: false };
-      wc.on('did-stop-loading', () => autoFillArticle(entry));
-    }
-  });
-  handle('article-fill', id => {
-    const { entry, task } = activeArticle(id);
-    return fillArticleEntry(entry, task);
-  });
-  handle('article-copy', (id, field) => {
-    if (!['title', 'body', 'topics'].includes(field)) throw new Error('无效的文章字段。');
-    const { entry, task } = activeArticle(id);
-    clipboard.writeText(field === 'topics' ? entry.article.remainingTopics.join('、') : task[field]);
-    return true;
-  });
-  handle('article-remove', async id => {
-    const { response } = await dialog.showMessageBox(mainWindow, {
-      type: 'question', buttons: ['取消', '移除'], defaultId: 0, cancelId: 0,
-      message: '移除这篇本机稿件？', detail: '本机稿件和关联任务将被移除。百家号网页里的内容会保留。'
-    });
-    if (response === 1 && !quitting) {
-      const removed = new Set(articleQueue.remove(id));
-      for (const entry of popupPages.entries.values()) {
-        if (removed.has(entry.article?.id)) delete entry.article;
-      }
-    }
-    return articleQueue.list();
   });
   handle('navigate', url => {
     const target = normalizeUrl(url);
@@ -837,7 +711,6 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(async () => {
     try {
       store = new ProfileStore(app.getPath('userData'));
-      articleQueue = new ArticleQueue(app.getPath('userData'));
       uiPreferences = new UIPreferences(app.getPath('userData'));
       if (store.getState().activeId) landingPage = 'environment';
       vault = new CookieVault(app.getPath('userData'), safeStorage);

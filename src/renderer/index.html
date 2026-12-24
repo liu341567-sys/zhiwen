@@ -7,9 +7,6 @@
     <title>栖页 · 多账号浏览器</title>
     <link rel="stylesheet" href="./styles.css" />
     <script src="./navigation.js" defer></script>
-    <script src="../article-metadata.js" defer></script>
-    <script src="./article-allocation.js" defer></script>
-    <script src="./publishing.js" defer></script>
     <script src="./app.js" defer></script>
   </head>
   <body class="app-window navigation-loading">
@@ -22,7 +19,6 @@
         <img class="rail-logo" src="../assets/qiye-vertical.png" alt="栖页" draggable="false" />
         <button id="home-navigation" class="rail-button active" type="button" aria-current="page" aria-controls="home-view" title="首页"><span data-icon="home"></span><span>首页</span></button>
         <button id="environment-navigation" class="rail-button" type="button" title="环境" aria-controls="environment-workspace"><span data-icon="layers"></span><span>环境</span></button>
-        <button id="publishing-navigation" class="rail-button" type="button" title="发布" aria-controls="publishing-view"><span data-icon="send"></span><span>发布</span></button>
         <button id="settings-navigation" class="rail-button" type="button" aria-controls="settings-view" title="设置"><span data-icon="settings"></span><span>设置</span></button>
       </nav>
       <main class="workspace-deck">
@@ -73,69 +69,6 @@
                 </ul>
               </section>
             </div>
-          </div>
-        </section>
-        <section id="publishing-view" class="workspace-view overview-view" aria-labelledby="publishing-title" inert>
-          <div class="page-content publishing-content">
-            <header class="saved-heading">
-              <div class="directory-intro"><span class="home-section-icon" data-icon="send" aria-hidden="true"></span><div><h1 id="publishing-title">发布</h1><p>百家号文章</p></div></div>
-            </header>
-            <div class="publishing-panels">
-              <section class="home-panel publishing-panel" aria-labelledby="article-editor-title">
-                <header class="home-panel-heading"><img class="publishing-platform-icon" src="../assets/platforms/baijiahao.png" alt="" /><h2 id="article-editor-title">准备文章</h2></header>
-                <form id="article-form">
-                  <label class="form-field">稿件<textarea id="article-body" maxlength="80000" rows="7" placeholder="可直接粘贴整篇稿件，自动读取标题和话题" required></textarea></label>
-                  <label class="form-field">标题<input id="article-title" type="text" maxlength="30" placeholder="根据稿件生成，可编辑" /></label>
-                  <label class="form-field">话题<input id="article-topics" type="text" maxlength="170" placeholder="自动读取或推荐，可编辑" /></label>
-                  <div class="article-form-actions">
-                    <button id="article-add" class="button button-secondary" type="submit"><span data-icon="plus"></span><span id="article-add-label">加入待分配稿件</span></button>
-                    <button id="article-edit-cancel" class="text-button" type="button" hidden>取消修改</button>
-                  </div>
-                </form>
-                <div class="article-import-actions">
-                  <input id="article-files" type="file" accept=".md,.markdown,.txt" multiple hidden />
-                  <button id="article-import" class="text-button" type="button">批量导入 Markdown / TXT</button>
-                </div>
-                <p id="article-draft-status" class="publishing-status" role="status" hidden></p>
-                <div class="article-drafts" id="article-drafts" hidden>
-                  <h3 id="article-drafts-title">待分配稿件</h3>
-                  <ol id="article-draft-list" aria-labelledby="article-drafts-title"></ol>
-                </div>
-              </section>
-              <section class="home-panel publishing-panel" aria-labelledby="article-plan-title">
-                <header class="home-panel-heading"><span class="home-section-icon" data-icon="layers" aria-hidden="true"></span><h2 id="article-plan-title">分配账号</h2></header>
-                <fieldset class="platform-field">
-                  <legend>目标百家号环境</legend>
-                  <div id="article-profiles" class="article-profiles"></div>
-                  <div id="article-no-profiles" class="home-platforms-empty" hidden>
-                    <p>还没有百家号环境。</p>
-                    <button id="article-create-profile" class="button button-secondary" type="button">新建百家号环境</button>
-                  </div>
-                </fieldset>
-                <label class="form-field article-select-field">分配方式
-                  <select id="article-distribution">
-                    <option value="sequence">按账号顺序轮流分配</option>
-                    <option value="all">每篇分给所有选中账号</option>
-                  </select>
-                </label>
-                <div class="article-form-actions">
-                  <button id="article-preview" class="button button-secondary" type="button" disabled>生成分配预览</button>
-                  <button id="article-confirm" class="button button-primary" type="button" disabled>确认入队</button>
-                </div>
-                <p id="article-plan-status" class="publishing-status" role="status" hidden></p>
-                <div id="article-plan" class="article-plan" hidden>
-                  <p id="article-plan-summary" class="article-plan-summary" aria-live="polite"></p>
-                  <p id="article-plan-counts" class="home-panel-caption"></p>
-                  <ol id="article-plan-rows" aria-label="分配预览"></ol>
-                </div>
-              </section>
-            </div>
-            <section class="home-panel publishing-panel publishing-queue-panel" aria-labelledby="article-queue-title">
-              <header class="home-panel-heading"><span class="home-section-icon" data-icon="article" aria-hidden="true"></span><div><h2 id="article-queue-title">发布队列</h2><p class="home-panel-caption">稿件保存在本机。打开创作页核对账号，填入文章后在百家号确认发布。</p></div></header>
-              <p id="article-status" class="publishing-status" role="status" hidden></p>
-              <p id="article-queue-empty" class="home-platforms-empty" hidden>队列为空。确认分配后，稿件会出现在这里。</p>
-              <ul id="article-queue" class="article-queue"></ul>
-            </section>
           </div>
         </section>
         <section id="settings-view" class="workspace-view overview-view settings-view" aria-labelledby="settings-title" inert>
@@ -192,13 +125,6 @@
                   <button id="temporary-page-button" class="text-button" type="button" hidden>关闭临时页面</button>
                   <button id="login-diagnostics-button" class="text-button login-diagnostics-button" type="button" disabled><span data-icon="info"></span>登录诊断</button>
                   <button id="active-settings" class="icon-button" type="button" title="编辑当前环境" aria-label="编辑当前环境" disabled><span data-icon="sliders"></span></button>
-                </div>
-                <div id="article-toolbar" class="article-toolbar" hidden>
-                  <div class="article-toolbar-title"><span id="article-toolbar-title"></span><span id="article-toolbar-status" role="status"></span></div>
-                  <button id="article-fill" class="button button-primary" type="button">填入文章</button>
-                  <button id="article-copy-title" class="text-button" type="button">复制标题</button>
-                  <button id="article-copy-body" class="text-button" type="button">复制正文</button>
-                  <button id="article-copy-topics" class="text-button" type="button" hidden>复制话题</button>
                 </div>
                 <div id="browser-loading" class="browser-loading" hidden></div>
               </div>
