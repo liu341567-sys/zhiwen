@@ -1,3 +1,4 @@
+#publishing-view { padding-bottom: 0; }
 /* Publishing reuses the shell's typography, light surfaces and motion. */
 #qiye-studio {
   container-type: inline-size;
@@ -29,6 +30,8 @@
   }
   & :is(.qs-row,.qs-entry)>* { min-width: 0; }
   & .qs-top { margin-block: 4px var(--space-5); gap: 16px; }
+  & .qs-collect { margin-left: auto; }
+  & #qs-report { font: 13px/1.55 Consolas, monospace; }
   & .qs-platform { display: inline-flex; align-items: center; gap: 7px; color: var(--secondary); font-size: var(--font-small); }
   & .qs-platform img { width: 20px; height: 20px; border-radius: 5px; }
   & #qs-nav { margin-bottom: 16px; justify-content: space-between; }

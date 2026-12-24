@@ -53,15 +53,61 @@ const fixture = `<!doctype html><meta charset="utf-8">
     }
   </script>`;
 
+// A Lexical title + standalone UEditor frame and a separate cover panel.
+// This does not match the old .input-box/.edui-editor selectors.
+const modern = `<!doctype html><meta charset="utf-8">
+  <style>body{padding:24px;width:420px} [contenteditable]{padding:8px;border:1px solid #ddd;min-height:30px} iframe{width:100%;height:200px}</style>
+  <input type="search" placeholder="不要记录搜索内容">
+  <div data-testid="news-title-input" class="secret-title-876543">
+    <div class="FeEditorApp" contenteditable="true" data-lexical-editor="true" role="textbox"><p><br></p></div>
+  </div>
+  <iframe id="ueditor_0" srcdoc="<body contenteditable='true'><p><br></p></body>"></iframe>
+  <div id="bjhNewsCover"><label role="radio" aria-checked="true">单图</label>
+    <button onclick="document.getElementById('upload').hidden=false">选择封面</button></div>
+  <div id="upload" role="dialog" hidden>
+    <div role="tabpanel" id="dynamic-panel-local_main">
+      <label class="cheetah-upload-select">本地上传<input type="file" onchange="picture(this)"></label>
+      <div class="secret-imgItem"><img src="data:,"></div>
+      <div class="demo-coverItem"></div><button class="cheetah-btn-primary" onclick="cover()">确定</button>
+    </div>
+  </div>
+  <button data-testid="publish-btn" onclick="post()">发布</button>
+  <script>
+    const field = document.querySelector('[data-lexical-editor]');
+    let typed = false;
+    field.oninput = () => { typed = true; };
+    function picture(el) {
+      const item = document.createElement('div');
+      item.className = 'demo-imgItem demo-selectedItem';
+      const img = new Image();
+      img.src = URL.createObjectURL(el.files[0]);
+      item.append(img);
+      el.parentElement.after(item);
+      document.querySelector('.demo-coverItem').append(img.cloneNode());
+    }
+    function cover() {
+      const img = document.querySelector('.demo-coverItem img');
+      img.className = 'demo-coverImg';
+      document.getElementById('bjhNewsCover').append(img);
+      document.getElementById('upload').hidden=true;
+    }
+    async function post() {
+      const body = document.querySelector('iframe').contentDocument.body.innerText;
+      const data = {title:typed ? field.innerText.trim() : '',body,cookie:document.cookie,bridge:typeof window.browserAPI,cover:!!document.querySelector('.demo-coverImg')};
+      await fetch('/pcui/article/publish?callback=bjhpublish',{method:'POST',body:JSON.stringify(data)});
+      document.body.insertAdjacentHTML('beforeend','<div role="alert">发布成功</div>');
+    }
+  </script>`;
+
 async function run() {
   const app = await _electron.launch({ chromiumSandbox: true, args: [path.join(root, 'tests/electron-launch.cjs')],
     cwd: root, env: { ...process.env, QIYE_DATA_DIR:directory } });
   let page;
   const errors = [];
   try {
-    await app.evaluate(async ({ session }, { partitions, url, html }) => {
+    await app.evaluate(async ({ session }, { partitions, url, html, modern }) => {
       globalThis.posts = [];
-      globalThis.scenarios = [];
+      globalThis.scenarios = ['classic','modern'];
       for (const [i, key] of partitions.entries()) {
         const own = session.fromPartition(key);
         await own.cookies.set({ url, name:'fixture', value:'account' + i });
@@ -73,12 +119,14 @@ async function run() {
             return new Response('bjhpublish({"errno":0,"ret":{"article_id":"' + globalThis.posts.length + '"}});');
           }
           let content = request.url === url ? html : '<title>环境</title>';
+          if (request.url === url && globalThis.scenarios[i] === 'modern') content = modern;
           if (request.url === url && globalThis.scenarios[i] === 'draft') content = content.replace('</textarea>', '他人草稿</textarea>');
           if (request.url === url && globalThis.scenarios[i] === 'login') content = '<div class="pass-login-pop">请登录</div>';
+          if (request.url === url && globalThis.scenarios[i] === 'missing-title') content = '<iframe id="ueditor_0" srcdoc="<body contenteditable=true></body>"></iframe>';
           return new Response(content,{ headers:{ 'Content-Type': 'text/html;charset=UTF-8' } });
         });
       }
-    }, { partitions:[...accounts, profiles.getState().profiles[2]].map(p => partitionFor(p.id)), url:EDITOR_URL, html:fixture });
+    }, { partitions:[...accounts, profiles.getState().profiles[2]].map(p => partitionFor(p.id)), url:EDITOR_URL, html:fixture, modern });
     for (let n=0; n<200 && !page; n++) {
       page = app.windows().find(p => p.url().endsWith('/renderer/index.html'));
       if (!page) await new Promise(resolve => setTimeout(resolve,50));
@@ -173,6 +221,23 @@ async function run() {
     const jobs = (await studio('jobs',{batch:ticket.id})).rows;
     assert.ok(jobs[0].note.includes('已有稿件'));
     assert.ok(jobs[1].note.includes('登录'));
+    assert.equal(jobs[0].hasReport,1);
+    const draftReport = await studio('report',jobs[0].id);
+    assert.equal(draftReport.page.match,'ready');
+    assert.equal(draftReport.actions[0].step,'locate-editor');
+    assert.equal(draftReport.actions.at(-1).step,'existing-draft');
+    assert.equal((await studio('report',jobs[1].id)).page.match,'login');
+    assert.doesNotMatch(JSON.stringify(draftReport),/其他文章|他人草稿|账号甲|发布成功|fixture=|profileId|https:/);
+    await page.locator('#qs-batches').selectOption(ticket.id);
+    await press('report');
+    assert.deepEqual(JSON.parse(await page.locator('#qs-report').inputValue()),draftReport);
+    const output = path.join(directory, 'task.json');
+    await app.evaluate(({dialog},file)=>{
+      dialog.showSaveDialog=async()=>({canceled:false,filePath:file});
+    },output);
+    await press('export-report');
+    await page.waitForFunction(()=>document.querySelector('#qs-dialog[open]')===null);
+    assert.deepEqual(JSON.parse(fs.readFileSync(output,'utf8')),draftReport);
     await app.evaluate(() => { globalThis.scenarios = []; });
     for (const x of jobs.slice(0,2)) await studio('control',{action:'retry',id:x.id,batch:ticket.id});
     await waitForCounts(2,0,1);
@@ -216,6 +281,21 @@ async function run() {
       overflow:el.scrollWidth - el.clientWidth, bottom:el.querySelector('[data-do=confirm]').getBoundingClientRect().bottom, height:window.innerHeight
     }));
     assert.ok(geometry.overflow <= 1 && geometry.bottom <= geometry.height, JSON.stringify(geometry));
+    assert.equal((await posts()).length,6);
+    // Reproduce the user's missing editor failure through the production
+    // timeout. No form operation or submit should have taken place.
+    await app.evaluate(() => { globalThis.scenarios = ['missing-title']; });
+    const [absent] = await studio('save',[{title:'未识别标题',kind:'article',body:'不应出现在诊断中'}]);
+    const missing = await studio('preview',{articles:[{id:absent,revision:1}],accounts:[accounts[0].id],mode:'round'});
+    await studio('confirm',missing.id);
+    await waitForCounts(0,1,0);
+    const [failure] = (await studio('jobs',{batch:missing.id})).rows;
+    assert.match(failure.note,/未识别文章标题框/);
+    const report = await studio('report',failure.id);
+    assert.equal(report.page.match,'missing-title');
+    assert.equal(report.page.bodyCount,1);
+    assert.deepEqual(report.actions.map(x=>x.step),['locate-editor']);
+    assert.doesNotMatch(JSON.stringify(report),/不应出现在诊断中/);
     assert.equal((await posts()).length,6);
     assert.deepEqual(errors,[]);
     console.log('Studio: one confirmation, three submissions across two partitions, guarded retries, ambiguous response, three libraries passed.');

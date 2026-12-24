@@ -35,6 +35,9 @@ class Studio {
         state TEXT NOT NULL DEFAULT 'queued', note TEXT NOT NULL DEFAULT '', receipt TEXT NOT NULL DEFAULT '',
         updated INTEGER NOT NULL, FOREIGN KEY(batch,mediaId) REFERENCES drafts(batch,mediaId)
       );
+      CREATE TABLE IF NOT EXISTS job_reports(
+        job INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, report TEXT NOT NULL
+      );
       CREATE UNIQUE INDEX IF NOT EXISTS once_per_account ON jobs(profileId,fingerprint)
         WHERE state <> 'cancelled';
       CREATE INDEX IF NOT EXISTS batch_jobs ON jobs(batch,state);
@@ -146,6 +149,14 @@ class Studio {
       .run(state,note,receipt,Date.now(),id,from);
     if (!r.changes) throw new Error('任务状态已发生变化。');
   }
+  saveReport(id, data) {
+    this.db.prepare('INSERT OR REPLACE INTO job_reports VALUES(?,?)').run(id,JSON.stringify(data));
+  }
+  report(id) {
+    const row = this.db.prepare('SELECT report FROM job_reports WHERE job=?').get(id);
+    if (!row) throw new Error('此任务没有保存诊断信息，请打开页面采集器。');
+    return JSON.parse(row.report);
+  }
   batches() {
     return this.db.prepare(`SELECT b.id,b.created,b.paused,count(*) AS total,
       sum(j.state='submitted') AS sent,sum(j.state='cancelled') AS cancelled,
@@ -160,7 +171,7 @@ class Studio {
       ${problems ? "AND j.state IN ('verify','blocked')" : ''}`;
     const total=this.db.prepare('SELECT count(*) AS n '+where).get(batch,needle).n;
     const index=Math.min(Math.max(0,Math.floor(page)||0),Math.max(0,Math.ceil(total/15)-1));
-    const rows=this.db.prepare('SELECT j.id,j.state,j.profileId,j.profileName,j.note,j.receipt,d.title,j.updated '+where+
+    const rows=this.db.prepare('SELECT j.id,j.state,j.profileId,j.profileName,j.note,j.receipt,d.title,j.updated,EXISTS(SELECT 1 FROM job_reports WHERE job=j.id) AS hasReport '+where+
       ' ORDER BY j.id LIMIT 15 OFFSET ?').all(batch,needle,15*index);
     return { rows, page:index, total };
   }

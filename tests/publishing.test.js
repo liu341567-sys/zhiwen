@@ -7,8 +7,8 @@ const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { Studio } = require('../src/publishing/store');
 const { Publisher } = require('../src/publishing/service');
-const { isAccount } = require('../src/publishing/plan');
-const { readReceipt } = require('../src/publishing/baijiahao');
+const { isAccount, EDITOR_URL } = require('../src/publishing/plan');
+const { readReceipt, isNewArticle } = require('../src/publishing/baijiahao');
 
 const profiles = ['甲','乙'].map(id => ({ id, name:'环境'+id, platformId:'baijiahao' }));
 const article = n => ({ kind:'article',title:'文章' + n,body:'第' + n + '篇正文',topics:['栖页','栖页'] });
@@ -207,4 +207,42 @@ test('response parser accepts only explicit success on the publish response and 
   for (const text of ['{}','{"errno":1}','{"errno":null}','<html>登录</html>','callback({"errno":0})','bjhpublish({"errno":0});alert()']) {
     assert.equal(readReceipt(text),null);
   }
+});
+
+test('only a new Baijiahao article may be filled, never drafts or alternate targets', () => {
+  assert.ok(isNewArticle(EDITOR_URL));
+  assert.ok(isNewArticle(EDITOR_URL + '&is_from_cms=1'));
+  for (const location of [EDITOR_URL + '&article_id=123', EDITOR_URL + '&draft=1', EDITOR_URL + '&type=news',
+    EDITOR_URL + '#edit', EDITOR_URL.replace('news','video'), EDITOR_URL.replace('.com/','.com.example/'),
+    EDITOR_URL.replace('https://','https://foo@'), 'about:blank']) {
+    assert.equal(isNewArticle(location),false);
+  }
+});
+
+test('old blocked jobs survive diagnostics migration without retry and reports persist across restarts', () => {
+  const dir = mkdtempSync(path.join(tmpdir(),'qiye-diagnosis-'));
+  const file = path.join(dir,'studio.sqlite');
+  let store = new Studio(file);
+  try {
+    const batch = 'old';
+    store.enqueue(batch,store.plan(request(media(store,2),['甲']),profiles));
+    const [first,second] = store.jobs({batch}).rows;
+    store.transition(first.id,'queued','preparing');
+    store.transition(first.id,'preparing','blocked','未找到百家号文章编辑器');
+    store.db.exec('DROP TABLE job_reports'); // Recreate the 0.3.38 schema in the disposable fixture.
+    store.close();
+    store = new Studio(file);
+    assert.equal(store.next(),undefined);
+    assert.equal(store.batches()[0].paused,1);
+    assert.deepEqual(store.jobs({batch}).rows.map(x=>[x.state,x.hasReport]),[['blocked',0],['queued',0]]);
+    assert.throws(()=>store.report(first.id),/采集器/);
+    const sample = { source:'worker',page:{match:'missing-body'},actions:[{step:'locate-editor'}] };
+    store.saveReport(first.id,sample);
+    store.close();
+    store = new Studio(file);
+    assert.deepEqual(store.report(first.id),sample);
+    assert.throws(()=>store.report(second.id),/采集器/);
+    assert.deepEqual(store.jobs({batch}).rows.map(x=>[x.state,x.hasReport]),[['blocked',1],['queued',0]]);
+    assert.equal(store.next(),undefined);
+  } finally { store.close(); rmSync(dir,{recursive:true,force:true}); }
 });

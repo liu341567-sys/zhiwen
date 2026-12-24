@@ -431,6 +431,7 @@ function activePage() {
 // access to account environments. Deletion still checks for pending work.
 function publishStudio() {
   studio ??= require('./publishing/ipc').createStudio({
+    parent: mainWindow,
     directory: app.getPath('userData'),
     profiles: () => store.getState().profiles,
     sessionFor: async id => {
@@ -526,7 +527,7 @@ function registerIPC() {
       return publishStudio().request(command, args);
     };
     // Serialize admission with environment deletion and renaming.
-    if (command !== 'confirm') return execute();
+    if (!['confirm', 'collect'].includes(command)) return execute();
     const pending = mutationQueue.then(execute);
     mutationQueue = pending.catch(() => {});
     return pending;
@@ -580,6 +581,7 @@ function registerIPC() {
   });
   handle('delete', async id => {
     store.get(id);
+    if (publishStudio().hasCollector(id)) throw new Error('请先关闭此环境的页面采集器。');
     if (publishStudio().inUse(id)) throw new Error('此环境还有发布任务，请先核实或取消未完成的任务。');
     await closeView(id);
     const ownSession = getSession(id);

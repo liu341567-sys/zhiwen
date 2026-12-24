@@ -1,0 +1,139 @@
+'use strict';
+
+// Shared by the background worker, diagnostic window and offline userscript.
+// Keep this factory self-contained: it runs in the editor's isolated world.
+function createInspector(finder) {
+  const visible = el => {
+    if (!el?.isConnected || !el.getClientRects().length) return false;
+    const style = el.ownerDocument.defaultView.getComputedStyle(el);
+    return style.visibility !== 'hidden' && style.display !== 'none' && !el.closest('[inert],[hidden],[aria-hidden="true"]');
+  };
+  const find = (selector, root = document) => [...root.querySelectorAll(selector)].filter(visible);
+  const label = el => el.textContent.replace(/\s/g, '');
+  const enabled = el => !el.disabled && !el.readOnly && el.getAttribute('aria-disabled') !== 'true' &&
+    !el.matches('.cheetah-btn-loading,.cheetah-radio-wrapper-disabled');
+  const dialogs = () => find('.cheetah-modal,[role=dialog]').filter(el => !el.parentElement?.closest('.cheetah-modal,[role=dialog]'));
+  const needsLogin = () => !!find('iframe[src*="captcha"],.vcode-dialog,.pass-login-pop,.tang-pass-login,input[type=password],.pass-login-form').length ||
+    dialogs().some(d => /登录|验证码|安全验证|身份验证|人机验证/.test(d.textContent));
+  const titleZone = '[data-testid="news-title-input"],.client_components_titleInput,.client_pages_edit_components_titleInput,' +
+    '[class*="titleInput"],[class*="title-input"],.article-title';
+  const titleField = 'textarea,input:not([type]),input[type=text],[contenteditable=true],[contenteditable=""],[contenteditable=plaintext-only]';
+  const bodyZone = '[data-testid=news-content-editor],[data-testid=news-editor],.article-editor,.news-editor-pc,.edui-editor-iframeholder';
+  const editorFrame = 'iframe[id^=ueditor_],iframe[id^=edui],iframe[name^=ueditor_],.edui-editor iframe,.edui-editor-iframeholder iframe';
+  const sensitive = 'input[type=password],input[autocomplete=one-time-code],input[autocomplete=current-password],input[autocomplete=new-password],' +
+    'input[type=tel],input[type=email],[class*=captcha i],[id*=captcha i],[class*=login i],[id*=login i]';
+  const excluded = '[role=dialog],.cheetah-modal,[role=search],.edui-editor-toolbar,.cheetah-popover,' + sensitive;
+  const isWritable = el => enabled(el) && (el.isContentEditable || el.matches('textarea,input'));
+  const isTitle = el => !!el.closest(titleZone) || el.matches('.input-box textarea,[class*="FeEditorApp"][contenteditable=true]') ||
+    ['placeholder','data-placeholder','aria-label'].some(key => /标题/.test(el.getAttribute(key) || ''));
+  const isBody = el => !el.closest(excluded) && !isTitle(el) && el.isContentEditable &&
+    (el.matches('.ProseMirror,.public-DraftEditor-content,.news-editor-pc,[data-placeholder*="正文"],[aria-label*="正文"]') ||
+     !!el.closest(bodyZone));
+  const frames = () => find('iframe').filter(f => !f.closest(excluded));
+  const trustedFrame = f => f.matches(editorFrame) || !!f.closest(bodyZone);
+  const editable = '[contenteditable=true],[contenteditable=""],[contenteditable=plaintext-only]';
+  const uniqueOuter = nodes => nodes.filter(node => !nodes.some(other => other !== node && other.contains(node)));
+  const publishButtons = () => find('.editor-component-operator button,button[data-testid=publish-btn],button.cheetah-btn-primary')
+    .filter(el => !el.closest(excluded) && /^(立即)?发布$/.test(label(el)));
+  const coverModes = () => find('label.cheetah-radio-wrapper,#bjhNewsCover [role=radio]')
+    .filter(el => /^(单图|三图|无图|无封面)$/.test(label(el)));
+
+  function locate() {
+    const fields = find(titleField).filter(el => !el.closest(excluded) && isWritable(el));
+    // Prefer an explicit title container. A Lexical widget can have several
+    // internal nodes or be accompanied by an unrelated search box.
+    const explicit = fields.filter(el => el.closest(titleZone));
+    const titles = uniqueOuter(explicit.length ? explicit : fields.filter(isTitle));
+    const framed = [];
+    const frameList = frames();
+    for (const f of frameList) {
+      const doc = f.contentDocument;
+      if (!doc?.body || !trustedFrame(f)) continue;
+      const body = doc.body;
+      if (body.isContentEditable || doc.designMode === 'on') framed.push(body);
+      else framed.push(...uniqueOuter(find(editable,doc).filter(el =>
+        el.isContentEditable && !el.closest(excluded) && !isTitle(el))));
+    }
+    const direct = fields.filter(el => !el.matches('textarea,input') && isBody(el) && !titles.includes(el));
+    const bodies = uniqueOuter([...framed,...direct]);
+    const field = titles.length === 1 ? titles[0] : null;
+    const editor = bodies.length === 1 ? bodies[0] : null;
+    const reason = !titles.length ? 'missing-title' : !field ? 'ambiguous-title' :
+      bodies.length > 1 ? 'ambiguous-body' : !editor && frameList.some(f => trustedFrame(f) && !f.contentDocument) ? 'inaccessible-frame' :
+        !editor ? 'missing-body' : 'ready';
+    return { titles, bodies, field, editor, reason };
+  }
+
+  const reasons = {
+    'missing-title': '未识别文章标题框', 'ambiguous-title': '存在多个标题框，无法安全选择',
+    'missing-body': '未识别正文编辑区', 'ambiguous-body': '存在多个正文编辑区，无法安全选择',
+    'inaccessible-frame': '正文框架暂时不可读取', ready: '已定位标题和正文',
+    login: '请在对应环境完成百家号登录或验证', 'not-editor': '未进入百家号的新建文章页'
+  };
+
+  // Never put arbitrary attributes, URLs, text, form values or class tokens in
+  // a report. Finder only gets a fixed dictionary of public UI identifiers.
+  const classes = new Set(('input-box edui-editor edui-editor-iframeholder news-editor-pc view title-input titleInput ' +
+    'article-title article-editor client_components_titleInput client_pages_edit_components_titleInput ' +
+    'ProseMirror public-DraftEditor-content FeEditorApp editor-component-operator cheetah-btn cheetah-btn-primary ' +
+    'cheetah-radio-wrapper cheetah-modal cheetah-modal-footer cheetah-tabs-tab cheetah-upload-select coverUploaderView ' +
+    'choose-cover-local-upload').split(' '));
+  const attrs = {
+    'data-testid': ['news-title-input','news-content-editor','news-editor','publish-btn'],
+    'data-lexical-editor': ['true'], contenteditable: ['true','plaintext-only'],
+    role: ['textbox','button','tab','tabpanel','dialog','radio','checkbox','combobox'],
+    type: ['text','file','button','submit','radio','checkbox']
+  };
+  const safeTag = name => /^(html|head|body|main|section|article|div|span|button|input|textarea|select|form|iframe|label|p|a|header|footer|aside|nav|ul|li|i|b|strong|small|img|figure|h[1-6])$/.test(name);
+  const allowId = name => /^(bjhNewsCover|ueditor_\d{1,2}|edui\d{1,3}_iframe)$/.test(name);
+  function selector(el) {
+    // Finder's positional fallback can include ancestor tags. Disallow custom
+    // element names along the entire path, including shadow hosts.
+    for (let node = el; node; node = node.parentElement) {
+      if (!safeTag(node.localName)) return null;
+    }
+    try {
+      const doc = el.ownerDocument;
+      const css = finder(el, {root:doc, idName:allowId, className:s => classes.has(s), tagName:safeTag,
+        attr:(k,v) => Object.hasOwn(attrs,k) && attrs[k].includes(v),
+        seedMinLength:1, timeoutMs:12, maxNumberOfPathChecks:48 });
+      return css.length <= 250 && doc.querySelectorAll(css).length === 1 && doc.querySelector(css) === el ? css : null;
+    } catch { return null; }
+  }
+  function describe(el, role) {
+    const frame = el.ownerDocument.defaultView?.frameElement;
+    return {
+      role, tag: safeTag(el.localName) ? el.localName : 'other',
+      selector: selector(el), frame: frame ? selector(frame) : null,
+      editable: !!el.isContentEditable, lexical: el.matches('[data-lexical-editor=true]'),
+      titleContainer: !!el.closest(titleZone), enabled: enabled(el)
+    };
+  }
+  const inEditor = () => location.origin === 'https://baijiahao.baidu.com' && location.pathname === '/builder/rc/edit' &&
+    new URLSearchParams(location.search).get('type') === 'news';
+  const accessible = () => inEditor() && !needsLogin();
+  function snapshot() {
+    const match = !inEditor() ? 'not-editor' : needsLogin() ? 'login' : null;
+    if (match) return { match, message: reasons[match] };
+    const {titles, bodies, reason} = locate();
+    const actionButtons = publishButtons();
+    const modes = coverModes();
+    const candidates = [...titles,...bodies,...actionButtons,...modes];
+    const unknown = find(titleField).filter(el => !el.closest(excluded) && !candidates.includes(el));
+    const frameList = frames();
+    const describeSet = (nodes, role) => nodes.slice(0,6).map(el => describe(el,role));
+    return {
+      match: reason, message: reasons[reason], readyState: document.readyState,
+      viewport: [innerWidth,innerHeight], visibility: document.visibilityState, dialogCount: dialogs().length,
+      titleCount: titles.length, bodyCount: bodies.length, publishCount: actionButtons.length,
+      coverPanel: !!document.querySelector('#bjhNewsCover'), coverModes: modes.map(label).slice(0,6),
+      frames: frameList.slice(0,8).map(f => ({ selector:selector(f), recognized:trustedFrame(f),
+        accessible: !!f.contentDocument, bodyEditable: !!f.contentDocument?.body?.isContentEditable })),
+      controls: [...describeSet(titles,'title'), ...describeSet(bodies,'body'), ...describeSet(actionButtons,'publish'),
+        ...describeSet(modes,'cover-mode'), ...describeSet(unknown,'unmatched')]
+    };
+  }
+  return { locate, reasons, snapshot, inEditor, accessible, needsLogin, visible, enabled, label, find, dialogs, frames,
+    publishButtons, coverModes, describe, sensitive, titleZone, isTitle, trustedFrame };
+}
+module.exports = { createInspector };

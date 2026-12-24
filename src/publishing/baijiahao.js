@@ -1,61 +1,154 @@
 'use strict';
 
 const { ORIGIN, EDITOR_URL } = require('./plan');
+const { inspectorCode } = require('./page-scripts');
+const { version } = require('../../package.json');
+
+function isNewArticle(raw) {
+  try {
+    const u = new URL(raw);
+    const allowed = new Set(['type','is_from_cms','from','source','fr','app_id']);
+    return u.origin === ORIGIN && !u.username && !u.password && u.pathname === '/builder/rc/edit' &&
+      !u.hash && u.searchParams.getAll('type').length === 1 && u.searchParams.get('type') === 'news' &&
+      [...u.searchParams.keys()].every(key => allowed.has(key));
+  } catch { return false; }
+}
 
 // This function runs only in an isolated world on a new Baijiahao editor.
 // The remote page gets no preload, IPC bridge, filesystem access or credentials.
-async function prepare({ url, title, body, jpeg }) {
+async function prepare(inspector, { url, title, body, jpeg }) {
+  const { visible, find, enabled, dialogs, label, coverModes } = inspector;
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-  const visible = node => node.getClientRects().length && getComputedStyle(node).visibility === 'visible';
-  const find = (selector, root = document) => [...root.querySelectorAll(selector)].filter(visible);
-  const unique = matches => matches.length === 1 && matches[0];
-  const label = node => node.textContent.replace(/\s/g, '');
-  const enabled = node => !node.disabled && node.getAttribute('aria-disabled') !== 'true' &&
-    !node.matches('.cheetah-btn-loading,.cheetah-radio-wrapper-disabled');
-  const dialogs = () => find('.cheetah-modal,[role=dialog]').filter(node => !node.parentElement.closest('.cheetah-modal,[role=dialog]'));
-  const login = '请在此环境完成百家号登录或平台验证后重试。';
-  function check() {
-    if (location.href !== url || find('iframe[src*="captcha"],.vcode-dialog,.pass-login-pop,.tang-pass-login').length ||
-        dialogs().some(d => /登录|验证码|安全验证|身份验证|人机验证/.test(d.textContent))) throw new Error(login);
-  }
+  const unique = nodes => nodes.length === 1 && nodes[0];
+  const started = Date.now();
+  const steps = [];
+  const mark = step => steps.push({step,elapsedMs:Date.now()-started});
+  globalThis.qiyeDiagnostic = () => ({ page:inspector.snapshot(), actions:steps });
+  const check = () => {
+    if (location.href !== url || !inspector.accessible()) throw new Error('请在此环境完成百家号登录或平台验证后重试。');
+  };
   async function until(test, reason, timeout = 12000) {
     const end = Date.now() + timeout;
     do {
       check();
       const result = test();
       if (result) return result;
-      await delay(150);
+      await delay(160);
     } while (Date.now() < end);
-    throw new Error(reason);
+    throw new Error(typeof reason === 'function' ? reason() : reason);
   }
+
   const normalize = s => s.replace(/\u00a0/g, ' ').replace(/\u200b/g, '').replace(/\r\n?/g, '\n').trim();
-  const getEditor = () => {
-    const field = unique(find('.input-box textarea'));
-    const frame = unique(find('.edui-editor iframe'));
-    const editor = frame && frame.contentDocument?.querySelector('.news-editor-pc[contenteditable=true],body.view[contenteditable=true]');
-    return field && enabled(field) && !field.readOnly && editor?.isContentEditable && { field, editor };
-  };
+  const readTitle = field => normalize(field.isContentEditable ? field.innerText : field.value);
   const hasMedia = e => e.querySelector('img,video,audio,iframe,table,object,embed,svg,canvas');
-  const coverImage = () => find('.coverUploaderView img,.coverUploaderView .container,.coverUploaderView [style]').some(
-    n => n.tagName === 'IMG' ? n.complete && n.naturalWidth > 0 : getComputedStyle(n).backgroundImage.includes('url('));
-  const coverModes = () => find('label.cheetah-radio-wrapper').filter(n => /^(单图|三图|无图|无封面)$/.test(label(n)));
+  const getEditor = () => {
+    const match = inspector.locate();
+    return match.reason === 'ready' && match;
+  };
+  const publishButton = () => unique(inspector.publishButtons().filter(enabled));
+  const notices = () => find('.cheetah-message-notice,.cheetah-notification-notice,[role=alert],.publish-success,.publish-result,.cheetah-result-success');
+
+  const modernCover = () => unique(find('#bjhNewsCover'));
   const mode = () => unique(coverModes().filter(n => jpeg ? label(n) === '单图' : /^无(图|封面)$/.test(label(n))));
   const selected = n => n && (n.querySelector('input:checked,[aria-checked=true],.cheetah-radio-checked') ||
     n.matches('.cheetah-radio-wrapper-checked,[aria-checked=true]'));
-  const coverOK = () => jpeg ? selected(mode()) && coverImage() : !coverModes().length || selected(mode());
-  const publishButton = () => unique(find('.editor-component-operator button')
-    .filter(n => enabled(n) && /^(立即)?发布$/.test(label(n))));
-  const notices = () => find('.cheetah-message-notice,.cheetah-notification-notice,[role=alert],.publish-success,.publish-result,.cheetah-result-success');
+  const coverImage = () => find('.coverUploaderView img,.coverUploaderView .container,.coverUploaderView [style],' +
+    '#bjhNewsCover img[class*="coverImg"],#bjhNewsCover [class*="coverWrapper"] img').some(
+    n => n.tagName === 'IMG' ? n.complete && n.naturalWidth > 0 : getComputedStyle(n).backgroundImage.includes('url('));
+  const coverOK = () => (!coverModes().length || selected(mode())) && (!jpeg || coverImage());
+
+  async function uploadCover() {
+    if (coverModes().length || (jpeg && !modernCover())) {
+      const choice = await until(mode, jpeg ? '未识别单图封面模式，请采集页面。' : '此账号需要封面，请取消此条并补充封面后重新分配。', 3500);
+      if (!selected(choice)) choice.click();
+      await until(() => selected(mode()), '封面模式未能选中。');
+    }
+    if (!jpeg) {
+      if (modernCover() && !mode()) throw new Error('此页面需要封面，请取消此条并补充封面后重新分配。');
+      return;
+    }
+    mark('open-cover');
+    const open = await until(() => {
+      if (!modernCover()) return unique(find('.coverUploaderView .container'));
+      return unique(find('button,span,div,[role=button]',modernCover()).filter(
+        el => !el.childElementCount && label(el) === '选择封面'));
+    }, '未能定位唯一的单图封面入口，请检查封面模式。');
+    if (coverImage()) throw new Error('检测到已有封面，请先处理平台草稿。');
+    open.click();
+    const panel = () => unique(find('[role=dialog] [role=tabpanel][id$="-panel-local_main"],.cheetah-modal [role=tabpanel][id$="-panel-local_main"]'));
+    const tab = await until(() => panel() || unique(find('.cheetah-tabs-tab').filter(n => /^(本地图片|本地上传|正文\/本地上传)$/.test(label(n)))),
+      '未找到本地图片选项。');
+    if (!panel()) tab.click();
+    const input = await until(() => {
+      const root = panel();
+      if (!root) return unique([...document.querySelectorAll('.choose-cover-local-upload input[type=file]')]);
+      const uploads = find('.cheetah-upload-select',root).filter(el => /本地上传/.test(label(el)));
+      return unique([...(unique(uploads) || root).querySelectorAll('input[type=file]')]);
+    }, '未找到封面上传框。');
+    const modal = input.closest('.cheetah-modal,[role=dialog]');
+    if (!modal || !visible(modal)) throw new Error('封面弹窗无法识别。');
+    const images = () => panel() ? find('[class*="-imgItem"] img',panel()) : [];
+    const prior = new Set(images().map(n => n.src));
+    const data = new DataTransfer();
+    data.items.add(new File([Uint8Array.from(atob(jpeg), c => c.charCodeAt(0))], 'cover.jpg', { type: 'image/jpeg' }));
+    mark('upload-cover');
+    input.files = data.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    await delay(1000);
+    if (panel()) {
+      const fresh = await until(() => unique(images().filter(n => n.src && !prior.has(n.src) && n.complete && n.naturalWidth)),
+        '无法确认新上传的封面，请检查图片。',20000);
+      const item = fresh.closest('[class*="-imgItem"]');
+      if (!fresh.closest('[class*="-selectedItem"]')) (item.querySelector('[class*="-hotArea"]') || fresh).click();
+      await until(() => panel() && find('[class*="-coverItem"] img',panel()).some(n => n.complete && n.naturalWidth),
+        '未能确认本次封面裁剪预览。');
+    }
+    const save = await until(() => !find('.cheetah-spin-spinning',modal).length &&
+      unique(find('button.cheetah-btn-primary', modal).filter(n => enabled(n) && /^(确定|确认|完成)$/.test(label(n)))),
+      '封面未上传成功，请检查图片或网络。', 20000);
+    save.click();
+    await until(() => !visible(modal) && coverOK(), '请检查封面尺寸或平台裁剪要求。');
+  }
   try {
-    await until(getEditor, '未找到百家号文章编辑器，请检查登录状态或页面版本。', 25000);
-    // Give draft restoration time to settle. Do not clear any existing draft.
+    mark('locate-editor');
+    await until(getEditor, () => inspector.reasons[inspector.locate().reason] + '，请在发布记录查看诊断报告。', 25000);
     await delay(850);
     check();
     const controls = getEditor();
     if (!controls || dialogs().length) throw new Error('编辑器需要处理弹窗，请在此环境检查平台。');
     const { field, editor } = controls;
-    if (field.value.trim() || normalize(editor.innerText) || hasMedia(editor)) throw new Error('平台恢复了已有稿件，请先处理该草稿。');
+    mark('check-existing-draft');
+    if (readTitle(field) || normalize(editor.innerText) || hasMedia(editor) || hasMedia(field)) {
+      mark('existing-draft');
+      throw new Error('平台恢复了已有稿件，请先处理该草稿。');
+    }
     if (field.maxLength > 0 && title.length > field.maxLength) throw new Error('标题超出平台长度限制。');
+    if (!jpeg && modernCover() && !mode()) {
+      mark('cover-required');
+      throw new Error('此页面需要封面，请取消此条并补充封面后重新分配。');
+    }
+
+    mark('fill-title');
+    field.focus();
+    if (field.isContentEditable) {
+      // Lexical consumes the browser editing event and reconciles its own DOM.
+      // Replacing innerHTML would bypass its state and lose the title on blur.
+      if (document.activeElement !== field) throw new Error('标题框未能获得焦点。');
+      document.getSelection().selectAllChildren(field);
+      document.execCommand('insertText', false, title);
+    } else {
+      const prototype = field.tagName === 'INPUT' ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+      Object.getOwnPropertyDescriptor(prototype, 'value').set.call(field, title);
+      field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: title }));
+      field.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    await delay(180);
+    check();
+    if (readTitle(field) !== normalize(title)) throw new Error('标题未能完整写入，请检查标题限制或采集页面。');
+    if (getEditor()?.editor !== editor || normalize(editor.innerText) || hasMedia(editor)) {
+      throw new Error('正文编辑区发生变化或存在草稿，已停止写入。');
+    }
+    mark('fill-body');
     const doc = editor.ownerDocument;
     const fragment = doc.createElement('div');
     for (const line of body.split('\n')) {
@@ -66,43 +159,18 @@ async function prepare({ url, title, body, jpeg }) {
     doc.getSelection().selectAllChildren(editor);
     if (!doc.execCommand('insertHTML', false, fragment.innerHTML)) throw new Error('正文未能写入编辑器。');
     editor.dispatchEvent(new Event('input', { bubbles: true }));
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(field, title);
-    field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: title }));
-    field.dispatchEvent(new Event('change', { bubbles: true }));
     await delay(450);
     check();
-    if (jpeg || coverModes().length) {
-      const choice = await until(mode, jpeg ? '平台未提供单图模式。' : '此账号需要封面，请为稿件添加封面后重新分配。', 2500);
-      if (!selected(choice)) choice.click();
-      await until(() => selected(mode()), '封面模式未能选中。');
-    }
-    if (jpeg) {
-      const open = await until(() => unique(find('.coverUploaderView .container')), '未找到单图封面入口。');
-      if (coverImage()) throw new Error('检测到已有封面，请先处理平台草稿。');
-      open.click();
-      const tab = await until(() => unique(find('.cheetah-tabs-tab').filter(n => label(n) === '本地图片')), '未找到本地图片选项。');
-      tab.click();
-      const input = await until(() => unique([...document.querySelectorAll('.choose-cover-local-upload input[type=file]')]),
-        '未找到封面上传框。');
-      const modal = input.closest('.cheetah-modal,[role=dialog]');
-      if (!modal || !visible(modal)) throw new Error('封面弹窗无法识别。');
-      const data = new DataTransfer();
-      data.items.add(new File([Uint8Array.from(atob(jpeg), c => c.charCodeAt(0))], 'cover.jpg', { type: 'image/jpeg' }));
-      input.files = data.files;
-      input.dispatchEvent(new Event('change', { bubbles: true }));
-      await delay(1000);
-      const save = await until(() => unique(find('.cheetah-modal-footer button.cheetah-btn-primary', modal)
-        .filter(n => enabled(n) && /^(确定|确认|完成)$/.test(label(n)))), '封面未上传成功，请检查图片或网络。', 20000);
-      save.click();
-      await until(() => !visible(modal) && coverOK(), '请检查封面尺寸或平台裁剪要求。');
-    }
+    mark('check-cover');
+    await uploadCover();
     function validate() {
       check();
       const live = getEditor();
-      if (!live || live.editor !== editor || live.field.value !== title || hasMedia(editor) ||
+      if (!live || live.editor !== editor || live.field !== field || readTitle(live.field) !== normalize(title) || hasMedia(editor) ||
           normalize(editor.innerText) !== normalize(body)) throw new Error('编辑器中的标题或正文与核对稿不一致。');
       if (!coverOK()) throw new Error('封面尚未就绪。');
     }
+    mark('check-publish');
     await until(() => !dialogs().length && publishButton(), '发布按钮不可用，请检查封面、平台必填项与发文权限。');
     validate();
     // Hold the actual click until the main process has committed "submitting".
@@ -114,6 +182,7 @@ async function prepare({ url, title, body, jpeg }) {
         if (dialogs().length || !button) throw new Error('平台表单已变化。');
         const before = new Map(notices().map(n => [n, label(n)]));
         let confirmed = false;
+        mark('click-publish');
         button.click();
         return await until(() => {
           const ok = notices().find(n => before.get(n) !== label(n) &&
@@ -127,6 +196,7 @@ async function prepare({ url, title, body, jpeg }) {
             if (yes) {
               validate();
               confirmed = true;
+              mark('confirm-publish');
               yes.click();
             }
           }
@@ -202,6 +272,8 @@ async function deliverArticle(session, task, { cover, signal, beforeSubmit }) {
   };
   wc.on('will-navigate', guard);
   wc.on('will-redirect', guard);
+  const started = Date.now();
+  let phase = 'navigation';
   const run = code => wc.executeJavaScriptInIsolatedWorld(1002, [{ code }]);
   let timer, observe, abort;
   const interrupt = new Promise((_, reject) => {
@@ -218,13 +290,16 @@ async function deliverArticle(session, task, { cover, signal, beforeSubmit }) {
     await bounded(wc.loadURL(EDITOR_URL).catch(() => {
       throw new Error('无法打开百家号编辑器，请检查登录状态和网络。');
     }), 35000);
-    if (wc.getURL() !== EDITOR_URL) throw new Error('请在对应环境重新登录百家号并完成验证。');
-    const data = { url: EDITOR_URL, title: task.title, body: task.body, jpeg: cover?.toString('base64') };
-    const ready = await bounded(run('(' + prepare + ')(' + JSON.stringify(data) + ')'), 75000);
+    const url = wc.getURL();
+    if (!isNewArticle(url)) throw new Error('未进入新建文章页，请在对应环境检查登录或验证状态。');
+    phase = 'prepare';
+    const data = { url, title: task.title, body: task.body, jpeg: cover?.toString('base64') };
+    const ready = await bounded(run('(' + prepare + ')(' + inspectorCode + ',' + JSON.stringify(data) + ')'), 95000);
     if (!ready?.ready) throw new Error(ready?.error || '未能准备文章。');
     observe = await bounded(watchReceipt(wc), 5000);
-    if (wc.getURL() !== EDITOR_URL || wc.isLoadingMainFrame()) throw new Error('发布页面已改变。');
+    if (wc.getURL() !== url || wc.isLoadingMainFrame()) throw new Error('发布页面已改变。');
     beforeSubmit();
+    phase = 'submit';
     observe.arm();
     // A cross-document navigation can orphan an isolated-world promise.
     // Give the exact publish response time to arrive after the navigation.
@@ -235,10 +310,24 @@ async function deliverArticle(session, task, { cover, signal, beforeSubmit }) {
     const late = await bounded(Promise.race([observe.received, new Promise(resolve => setTimeout(resolve, 1300))]), 2500);
     if (late?.receipt) return late.receipt;
     throw new Error(result?.error || '发布页已跳转，回执不明。');
+  } catch (error) {
+    // Collect only the typed snapshot, never an exception payload, raw DOM,
+    // request, draft, account identifier, screenshot or URL.
+    if (!signal.aborted) {
+      let detail = { page:{match:'not-editor'}, actions:[] };
+      if (!wc.isDestroyed() && isNewArticle(wc.getURL())) {
+        try {
+          detail = await bounded(run('globalThis.qiyeDiagnostic?.() || {page:(' + inspectorCode + ').snapshot(),actions:[]}'), 1800);
+        } catch { detail = { page:{match:'unavailable'}, actions:[] }; }
+      }
+      error.diagnostic = { schema:'qiye.editor/1', platform:'baijiahao', source:'worker', version,
+        phase, elapsedMs:Date.now()-started, ...detail };
+    }
+    throw error;
   } finally {
     clearTimeout(timer);
     signal.removeEventListener('abort', abort);
     try { observe?.close(); } finally { if (!worker.isDestroyed()) worker.destroy(); }
   }
 }
-module.exports = { deliverArticle, readReceipt };
+module.exports = { deliverArticle, readReceipt, isNewArticle };

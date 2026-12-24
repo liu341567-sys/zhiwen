@@ -2,13 +2,14 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { nativeImage, shell } = require('electron');
+const { nativeImage, shell, dialog, app, clipboard } = require('electron');
+const { openCollector, hasCollector, closeCollectors } = require('./collector-window');
 const { Studio } = require('./store');
 const { Publisher } = require('./service');
 const { deliverArticle } = require('./baijiahao');
 const { isAccount } = require('./plan');
 
-function createStudio({ directory, profiles, sessionFor, changed }) {
+function createStudio({ directory, profiles, sessionFor, changed, parent }) {
   const store = new Studio(path.join(directory, 'studio-v2.sqlite'));
   const publisher = new Publisher({
     store, profiles, changed,
@@ -20,6 +21,25 @@ function createStudio({ directory, profiles, sessionFor, changed }) {
 
   const commands = {
     list: () => store.list(),
+    collect: async id => {
+      const profile = profiles().find(p => p.id === id && isAccount(p));
+      if (!profile) throw new Error('请先创建并登录百家号环境。');
+      const session = await sessionFor(id);
+      if (!parent.isDestroyed()) openCollector(parent,session,profile);
+    },
+    report: id => store.report(id),
+    copyReport: id => clipboard.writeText(JSON.stringify(store.report(id),null,2)),
+    exportReport: async id => {
+      const report = store.report(id);
+      const result = await dialog.showSaveDialog(parent, {
+        title:'导出百家号任务诊断报告',
+        defaultPath:path.join(app.getPath('downloads'),'qiye-baijiahao-task-' + Date.now() + '.json'),
+        filters:[{name:'JSON 报告',extensions:['json']}]
+      });
+      if (result.canceled || !result.filePath) return false;
+      await fs.promises.writeFile(result.filePath,JSON.stringify(report,null,2),{encoding:'utf8',mode:0o600});
+      return true;
+    },
     accounts: () => profiles().filter(isAccount).map(({ id, name, notes }) => ({ id, name, notes })),
     read: id => store.read(id),
     save: rows => store.save(rows),
@@ -60,8 +80,10 @@ function createStudio({ directory, profiles, sessionFor, changed }) {
       if (publisher.fault && ['confirm', 'control'].includes(command)) throw new Error(publisher.fault);
       return commands[command](args);
     },
+    hasCollector,
     inUse: id => store.inUse(id),
     async close() {
+      closeCollectors();
       await publisher.stop();
       store.close();
     }

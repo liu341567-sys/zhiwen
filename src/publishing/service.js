@@ -76,6 +76,10 @@ class Publisher {
         if (!job.crossed || !receipt) throw new Error('没有收到发布回执。');
         this.store.transition(task.id, 'submitting', 'submitted', '平台已接收，请以平台审核结果为准', receipt);
       } catch (err) {
+        if (err.diagnostic && !job.controller.signal.aborted) {
+          try { this.store.saveReport(task.id,err.diagnostic); }
+          catch { /* Optional diagnostics must not change the state of a submission. */ }
+        }
         const reason = String(err.message || '未能完成操作').slice(0, 180);
         if (job.crossed) {
           this.store.transition(task.id, 'submitting', 'verify', reason + ' 请核实平台作品记录，勿重复提交。');

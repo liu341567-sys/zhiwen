@@ -258,10 +258,10 @@ window.createStudioController = ({ api, notify, action }) => {
   function historyRow(x) {
     const issue = ['blocked','verify'].includes(x.state);
     const account = x.profileName + ' · ' + x.profileId.slice(0,8);
-    const tools = issue ? link('open','查看账号',x.profileId) + (x.state === 'blocked' ?
+    const tools = issue ? link('collect','采集页面',x.profileId) + link('open','查看账号',x.profileId) + (x.state === 'blocked' ?
       link('retry','重试',x.id) + link('skip','取消此条',x.id) : link('resolve','核实结果',x.id)) : '';
     return `<div class="qs-entry"><div class="qs-copy"><span class="qs-name">${esc(x.title)}</span>
-      ${sub([account, x.receipt, x.note].filter(Boolean).join(' · '))}</div>
+      ${sub([account, x.receipt, x.note].filter(Boolean).join(' · '))}${issue && x.hasReport ? link('report','查看诊断报告',x.id) : ''}</div>
       ${status(jobNames[x.state], issue ? 'qs-problem' : x.state === 'submitted' ? '' : 'qs-muted')}
       ${tools ? '<div class="qs-actions">' + tools + '</div>' : ''}</div>`;
   }
@@ -289,7 +289,8 @@ window.createStudioController = ({ api, notify, action }) => {
     get('head').innerHTML = pad(row('<h2>发布记录</h2>' + status(phase, issues ? 'qs-problem' : '')) + picker) +
       `<div class="qs-rule"><div class="qs-summary"><span>已提交 ${count(sent)} / ${total} 条</span><small>待处理 ${blocked} · 待核实 ${uncertain} · 已取消 ${cancelled}</small></div>
       <progress aria-label="已结束任务" max="${total}" value="${sent+cancelled}"></progress>
-      ${sub(issues ? '异常账号的后续任务已暂停，其他账号可继续。请先核实平台记录，再处理待核实任务。' :
+      ${sub(paused && issues ? '重启后批次已暂停。排查后可重试待处理任务，再点「继续执行」恢复队列。待核实任务须先检查平台记录。' :
+        issues ? '异常账号的后续任务已暂停，其他账号可继续。请先核实平台记录，再处理待核实任务。' :
         !left ? '已提交表示平台接收了稿件，审核及公开状态请以百家号为准。' :
           paused ? '继续后执行尚未提交的任务。' : '请保持栖页运行。若账号在其他批次有未解决的问题，请先处理该批次。')}</div>` + (fault ? note(fault) : '');
     if (!get('filters').querySelector('#qs-query') || get('filters').dataset.history !== batch) {
@@ -419,6 +420,23 @@ window.createStudioController = ({ api, notify, action }) => {
   function decide(title, info, buttons, id) {
     openModal(title, `<p class="qs-full">${esc(info)}</p>`, btn('dismiss','返回') + buttons, { batch, id: Number(id) });
   }
+  function collectorAccounts() {
+    const q = get('collector-search').value.trim().toLowerCase();
+    const profiles = [...accounts.values()].filter(p => [p.name,p.notes,p.id].join(' ').toLowerCase().includes(q));
+    get('options').innerHTML = profiles.slice(0,100).map(p => btn('collect',
+      logo + esc(p.name) + ' · ' + p.id.slice(0,8), '', attr(p.id))).join('') +
+      (profiles.length > 100 ? sub('仅显示前 100 个环境，请输入名称缩小范围。') : !profiles.length ? sub('没有匹配的环境。') : '');
+  }
+  async function openReport(id) {
+    const report = await request('report',Number(id));
+    const steps = { navigation:'进入页面', prepare:'准备稿件', submit:'等待平台回执' };
+    const location = report.page?.message || '页面跳转或无法读取';
+    openModal('百家号任务诊断', '<div class="qs-full"><strong>' + esc(steps[report.phase]) + ' · ' + esc(location) + '</strong>' +
+      sub('以下是失败当时的后台页面结构和脚本步骤。可直接导出，无需重试发布。') +
+      '</div><textarea id="qs-report" class="qs-full" readonly aria-label="任务诊断报告" rows="12"></textarea>',
+      btn('copy-report','复制报告') + primary('export-report','导出 JSON'), { reportId:Number(id) });
+    get('report').value = JSON.stringify(report,null,2);
+  }
   async function changeJob(action, id, targetBatch = batch) {
     await request('control', { action, batch: targetBatch, id: Number(id) });
     if (dialog.open) dialog.close();
@@ -426,6 +444,31 @@ window.createStudioController = ({ api, notify, action }) => {
   }
   async function click(key, id) {
     switch (key) {
+      case 'collector':
+        await refresh();
+        openModal('百家号页面采集器',
+          '<div class="qs-full">请选择出现问题的账号环境。采集器将单独打开文章页，不会执行发布任务。' +
+          sub('可以直接生成页面报告，也可先记录标题、正文、封面等操作。不采集账号名称、登录凭据或输入内容。') +
+          '</div><input class="qs-full" id="qs-collector-search" type="search" placeholder="搜索环境名称、备注或编号" aria-label="搜索百家号环境"><div class="qs-full" id="qs-options"></div>',
+          btn('dismiss','取消'));
+        collectorAccounts();
+        get('collector-search').focus();
+        break;
+      case 'collect':
+        await request('collect',id);
+        if (dialog.open) dialog.close();
+        break;
+      case 'report': return openReport(id);
+      case 'copy-report':
+        await request('copyReport',modal.reportId);
+        notify('已复制诊断报告。');
+        break;
+      case 'export-report':
+        if (await request('exportReport',modal.reportId)) {
+          if (dialog.open) dialog.close();
+          notify('已保存诊断报告。');
+        }
+        break;
       case 'mode':
         if (mode !== id) { await refresh(); show(id); }
         break;
@@ -555,6 +598,7 @@ window.createStudioController = ({ api, notify, action }) => {
   });
   root.addEventListener('input', event => {
     const target = event.target;
+    if (target.id === 'qs-collector-search') return collectorAccounts();
     if (target.id === 'qs-find') return options(target.value);
     if (target.id !== 'qs-query' || busy) return;
     query = target.value;
