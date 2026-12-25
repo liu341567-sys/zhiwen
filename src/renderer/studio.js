@@ -237,11 +237,14 @@ window.createStudioController = ({ api, notify, action }) => {
     const total = tasks.length;
     const used = new Set(tasks.map(x => x.profileId)).size;
     const duplicates = tasks.filter(x => x.duplicate).length;
+    const bare = tasks.filter(x => !x.cover).length;
     const assignment = targets.size > 1 ? `<select id="qs-spread" aria-label="分配方式">
        ${option('round','账号轮流发 · 每篇一次',spread)}${option('all','每个账号都发全部文章',spread)}</select>` : logo;
     const detail = spread === 'all' ? '每个账号都会发布相同的一组文章。请确认平台允许重复分发。' :
       '每篇仅投一个账号。可为单篇更换账号。' + (targets.size > used ? '另有 ' + (targets.size - used) + ' 个账号未分配到文章。' : '');
     get('head').innerHTML = pad('<div><h2>核对任务</h2>' + sub(detail) + '</div>' + assignment) +
+      (bare ? '<div class="qs-rule"><div class="qs-summary">' + sub(bare + ' 条未配封面，账号仅支持单图或三图时会暂停。') +
+        btn('cover-default','选择共用封面') + '</div></div>' : '') +
       (duplicates ? note(duplicates + ' 条任务在同一环境已有记录。请更换账号或返回移除重复素材。') : '');
     get('filters').innerHTML = `<div class="qs-row qs-tools">${search('搜索文章、账号或编号')}${check('only','只看重复',only)}</div>`;
     paginate(tasks.filter(t => (!only || t.duplicate) && matches(t.mediaId, t.title, t.profileName, t.profileId)), t =>
@@ -258,11 +261,13 @@ window.createStudioController = ({ api, notify, action }) => {
   function historyRow(x) {
     const issue = ['blocked','verify'].includes(x.state);
     const account = x.profileName + ' · ' + x.profileId.slice(0,8) + (issue ? x.hasCover ? ' · 已配封面' : ' · 未配封面' : '');
+    const next = x.needsCover ? link('repair','补封面',x.id) : link('retry','重试',x.id);
+    const reason = x.needsCover ? '此账号需要封面，补图后可继续原任务。' : x.note;
     const tools = issue ? link('collect','采集页面',x.profileId) + link('open','查看账号',x.profileId) + (x.state === 'blocked' ?
-      link('retry','重试',x.id) + link('skip','取消此条',x.id) : link('resolve','核实结果',x.id)) : '';
+      next + link('skip','取消此条',x.id) : link('resolve','核实结果',x.id)) : '';
     return `<div class="qs-entry"><div class="qs-copy"><span class="qs-name">${esc(x.title)}</span>
-      ${sub([account, x.receipt, x.note].filter(Boolean).join(' · '))}${issue && x.hasReport ? link('report','查看诊断报告',x.id) : ''}</div>
-      ${status(jobNames[x.state], issue ? 'qs-problem' : x.state === 'submitted' ? '' : 'qs-muted')}
+      ${sub([account, x.receipt, reason].filter(Boolean).join(' · '))}${issue && x.hasReport ? link('report','查看诊断报告',x.id) : ''}</div>
+      ${status(x.needsCover ? '缺封面' : jobNames[x.state], issue ? 'qs-problem' : x.state === 'submitted' ? '' : 'qs-muted')}
       ${tools ? '<div class="qs-actions">' + tools + '</div>' : ''}</div>`;
   }
   async function history() {
@@ -289,7 +294,7 @@ window.createStudioController = ({ api, notify, action }) => {
     get('head').innerHTML = pad(row('<h2>发布记录</h2>' + status(phase, issues ? 'qs-problem' : '')) + picker) +
       `<div class="qs-rule"><div class="qs-summary"><span>已提交 ${count(sent)} / ${total} 条</span><small>待处理 ${blocked} · 待核实 ${uncertain} · 已取消 ${cancelled}</small></div>
       <progress aria-label="已结束任务" max="${total}" value="${sent+cancelled}"></progress>
-      ${sub(paused && issues ? '重启后批次已暂停。排查后可重试待处理任务，再点「继续执行」恢复队列。待核实任务须先检查平台记录。' :
+      ${sub(paused && issues ? '批次已暂停。处理异常后点「继续执行」恢复队列。待核实任务须先检查平台记录。' :
         issues ? '异常账号的后续任务已暂停，其他账号可继续。请先核实平台记录，再处理待核实任务。' :
         !left ? '已提交表示平台接收了稿件，审核及公开状态请以百家号为准。' :
           paused ? '继续后执行尚未提交的任务。' : '请保持栖页运行。若账号在其他批次有未解决的问题，请先处理该批次。')}</div>` + (fault ? note(fault) : '');
@@ -440,6 +445,7 @@ window.createStudioController = ({ api, notify, action }) => {
     const field = {empty:'空白',spacing:'仅空白符',placeholder:'占位提示',text:'已有文字',media:'媒体或链接',matches:'与本次稿件相同'};
     const draft = report.draft;
     openModal('百家号任务诊断', '<div class="qs-full"><strong>' + esc(steps[report.phase]) + ' · ' + esc(location) + '</strong>' +
+      (report.editorAttempt === 2 ? sub('首次新建时发现旧稿，已另开一个新建页。以下为第二次检查结果。') : '') +
       (draft ? sub('稿件检查结果　标题 ' + field[draft.title] + ' · 正文 ' + field[draft.body] + ' · ' +
         (draft.cover ? '页面已有封面' : report.suppliedCover ? '任务已配封面' : '任务未配封面')) : '') +
       sub('以下是失败当时的后台页面结构和脚本步骤。可直接导出，无需重试发布。') +
@@ -450,6 +456,25 @@ window.createStudioController = ({ api, notify, action }) => {
   async function changeJob(action, id, targetBatch = batch) {
     await request('control', { action, batch: targetBatch, id: Number(id) });
     if (dialog.open) dialog.close();
+    await history();
+  }
+  async function repairCover(id) {
+    const plan = await request('coverPlan',{batch,id:Number(id)});
+    openModal('补充发布封面',
+      '<div class="qs-full qs-copy"><strong>' + esc(plan.title) + '</strong>' + sub('百家号 · ' + plan.profileName + ' · ' + plan.profileId.slice(0,8)) + '</div>' +
+      '<div class="qs-full qs-row" id="qs-repair-cover">' + btn('cover-repair','选择封面') + '<small>JPG 或 PNG，最大 5 MB</small></div>' +
+      (plan.total > 1 ? '<div class="qs-full">' + check('repair-all','本批 ' + plan.accounts + ' 个账号的 ' + plan.total + ' 条任务共用此图',false) +
+        sub('包括本条、其他缺封面任务和未配图的排队任务。已有封面、其他异常及已提交的任务保持不变。') + '</div>' : '') +
+      '<div class="qs-full">' + sub(plan.paused ? '批次已暂停。补图后点「继续执行」才会发布。' :
+        '确认后自动重试所选任务，并继续执行该账号的队列。') + '</div>',
+      btn('dismiss','取消') + primary('apply-cover',plan.paused ? '确认补图并排队' : '确认补图并重试',true), {plan});
+  }
+  async function applyCover() {
+    const {plan,cover} = modal;
+    const all = !!get('repair-all')?.checked;
+    await request('control',{action:'add-cover',batch:plan.batch,id:plan.id,token:all ? plan.token : plan.singleToken,cover,all});
+    dialog.close();
+    notify('已为 ' + (all ? plan.total : 1) + ' 条任务补图。' + (plan.paused ? '请点「继续执行」恢复队列。' : '已加入发布队列。'));
     await history();
   }
   async function click(key, id) {
@@ -497,7 +522,9 @@ window.createStudioController = ({ api, notify, action }) => {
         get('import').value = '';
         get('import').click();
         break;
-      case 'cover-item': case 'cover-default':
+      case 'repair': return repairCover(id);
+      case 'apply-cover': return applyCover();
+      case 'cover-item': case 'cover-default': case 'cover-repair':
         coverTarget = key;
         get('cover').value = '';
         get('cover').click();
@@ -634,7 +661,20 @@ window.createStudioController = ({ api, notify, action }) => {
           if (file.size > 5242880 || !['image/jpeg','image/png'].includes(file.type)) throw new Error('请使用 5 MB 以内的 JPG 或 PNG 封面。');
           const id = await request('cover',new Uint8Array(await file.arrayBuffer()));
           if (coverTarget === 'cover-item') { modal.item.cover = id; coverControl(); return; }
+          if (coverTarget === 'cover-repair') {
+            if (!dialog.open || !modal.plan) return;
+            modal.cover = id;
+            get('repair-cover').innerHTML = thumb(id) + btn('cover-repair','更换封面');
+            loadThumbnails();
+            dialog.querySelector('[data-do=apply-cover]').disabled = false;
+            return;
+          }
+          const previous = fallbackCover;
           fallbackCover = id;
+          if (mode === 'send' && step === 3) {
+            try { return await makePreview(true); }
+            catch (error) { fallbackCover = previous; throw error; }
+          }
           break;
         }
         case 'qs-topics': addTopics = field.checked; break;

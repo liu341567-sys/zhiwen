@@ -124,6 +124,7 @@ async function run() {
   try {
     await app.evaluate(async ({ session }, { partitions, url, html, modern }) => {
       globalThis.posts = [];
+      globalThis.entries = [];
       globalThis.scenarios = ['classic','modern'];
       for (const [i, key] of partitions.entries()) {
         const own = session.fromPartition(key);
@@ -135,18 +136,23 @@ async function run() {
             if (entry.title?.startsWith('待核实') || entry.title?.includes('页面反馈')) return new Response('{}');
             return new Response('bjhpublish({"errno":0,"ret":{"article_id":"' + globalThis.posts.length + '"}});');
           }
-          let content = request.url === url ? html : '<title>环境</title>';
-          if (request.url === url && globalThis.scenarios[i] === 'modern') content = modern;
-          if (request.url === url && globalThis.scenarios[i] === 'draft') content = content.replace('</textarea>', '他人草稿</textarea>');
-          if (request.url === url && globalThis.scenarios[i] === 'matching') {
+          const alternate = request.url === url + '&is_from_cms=1';
+          if (request.url !== url && !alternate) return new Response('<title>环境</title>');
+          globalThis.entries.push([i,alternate]);
+          const scenario = globalThis.scenarios[i] === 'recoverable' ? (alternate ? 'modern' : 'draft') : globalThis.scenarios[i];
+          let content = scenario === 'modern' ? modern : html;
+          if (scenario === 'draft') {
+            content = content.replace('</textarea>', '他人草稿</textarea>').replace('<script>', '<script>document.addEventListener("input",wrong);');
+          }
+          if (scenario === 'matching') {
             globalThis.scenarios[i] = 'classic';
             content = content.replace('</textarea>', '其他文章</textarea>').replace('true></body>', 'true>发布成功</body>')
               .replace('<script>', '<script>document.addEventListener("input",e=>{if(e.target.matches("textarea"))wrong()});');
           }
-          if (request.url === url && globalThis.scenarios[i] === 'login') content = '<div class="pass-login-pop">请登录</div>';
-          if (request.url === url && globalThis.scenarios[i] === 'missing-title') content = '<iframe id="ueditor_0" srcdoc="<body contenteditable=true></body>"></iframe>';
-          if (request.url === url && globalThis.scenarios[i] === 'media') content = content.replace('true></body>', 'true><img src=data:,></body>');
-          if (request.url === url && globalThis.scenarios[i] === 'late') {
+          if (scenario === 'login') content = '<div class="pass-login-pop">请登录</div>';
+          if (scenario === 'missing-title') content = '<iframe id="ueditor_0" srcdoc="<body contenteditable=true></body>"></iframe>';
+          if (scenario === 'media') content = content.replace('true></body>', 'true><img src=data:,></body>');
+          if (scenario === 'late') {
             content = content.replace('<script>', `<script>
               document.querySelector('textarea').oninput=()=>setTimeout(()=>{
                 document.querySelector('iframe').contentDocument.body.textContent = 'PRIVATE_RESTORED_TEXT';
@@ -258,6 +264,8 @@ async function run() {
     assert.equal(draftReport.actions[0].step,'locate-editor');
     assert.equal(draftReport.actions.at(-1).step,'existing-draft');
     assert.equal(draftReport.draft.title,'text');
+    assert.equal(draftReport.editorAttempt,2);
+    assert.equal((await studio('report',jobs[1].id)).editorAttempt,1);
     assert.equal(draftReport.draft.body,'empty');
     assert.equal((await studio('report',jobs[1].id)).page.match,'login');
     assert.doesNotMatch(JSON.stringify(draftReport),/其他文章|他人草稿|账号甲|发布成功|fixture=|profileId|https:/);
@@ -315,6 +323,9 @@ async function run() {
       overflow:el.scrollWidth - el.clientWidth, bottom:el.querySelector('[data-do=confirm]').getBoundingClientRect().bottom, height:window.innerHeight
     }));
     assert.ok(geometry.overflow <= 1 && geometry.bottom <= geometry.height, JSON.stringify(geometry));
+    await selectFile('cover-default',path.join(root,'src/assets/qiye.png'));
+    await button('cover-default').waitFor({state:'detached'});
+    assert.match(await page.locator('#qs-list').innerText(),/单图/);
     assert.equal((await posts()).length,6);
     // Reproduce the user's missing editor failure through the production
     // timeout. No form operation or submit should have taken place.
@@ -339,6 +350,8 @@ async function run() {
       await waitForCounts(0,1,0);
       const [blocked] = (await studio('jobs',{batch:task.id})).rows;
       const diagnostic = await studio('report',blocked.id);
+      assert.equal(diagnostic.editorAttempt,scenario === 'media' ? 2 : 1);
+      assert.equal(!!blocked.needsCover,scenario === 'modern');
       assert.equal(diagnostic.draft.body,{late:'text',media:'media',modern:'placeholder'}[scenario]);
       assert.equal(diagnostic.actions.at(-1).step,scenario==='modern' ? 'cover-required' : 'existing-draft');
       assert.ok(!diagnostic.actions.some(x=>x.step==='fill-body'));
@@ -347,8 +360,34 @@ async function run() {
       await studio('control',{action:'skip',id:blocked.id,batch:task.id});
     }
     assert.equal((await posts()).length,6);
+    // Repair the original batch from history. The account first restores
+    // an unrelated draft, then returns a clean editor on the CMS entry.
+    const pair = await studio('save',['补图甲','补图乙'].map(title=>({kind:'article',title,body:'原任务正文'})));
+    const repair = await studio('preview',{articles:pair.map(id=>({id,revision:1})),accounts:[accounts[0].id],mode:'round'});
+    await studio('confirm',repair.id);
+    await waitForCounts(0,1,0);
+    await studio('control',{batch:repair.id,action:'pause'});
+    await page.locator('[data-do=mode][data-id=history]').click();
+    await page.locator('#qs-batches').selectOption(repair.id);
+    await press('repair');
+    assert.ok(await button('apply-cover').isDisabled());
+    assert.ok(!await page.isChecked('#qs-repair-all'));
+    await selectFile('cover-repair',path.join(root,'src/assets/qiye.png'));
+    await page.locator('#qs-repair-cover img').waitFor();
+    await page.check('#qs-repair-all');
+    await press('apply-cover');
+    await page.locator('#qs-dialog').waitFor({state:'hidden'});
+    const fixed = (await studio('jobs',{batch:repair.id})).rows;
+    assert.ok(fixed.every(j=>j.hasCover && j.state==='queued'));
+    assert.equal((await posts()).length,6);
+    await app.evaluate(() => { globalThis.scenarios = ['recoverable']; globalThis.entries = []; });
+    await press('resume');
+    await waitForCounts(2,0,0);
+    assert.deepEqual(await app.evaluate(()=>globalThis.entries),[[0,false],[0,true],[0,false],[0,true]]);
+    assert.deepEqual((await posts()).slice(6).map(p=>[p.title,p.body,p.cover,p.cookie]),
+      ['补图甲','补图乙'].map(title=>[title,'原任务正文',true,'fixture=account0']));
     assert.deepEqual(errors,[]);
-    console.log('Studio: one confirmation, three submissions across two partitions, guarded retries, ambiguous response, three libraries passed.');
+    console.log('Studio: batch publishing, session isolation, ambiguous receipts, draft recovery and paused cover repair passed.');
   } catch (err) {
     if (page) {
       console.error(errors, await page.locator('#qiye-studio').innerText({timeout:1000}).catch(()=>''));

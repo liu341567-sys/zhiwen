@@ -5,6 +5,11 @@ const { randomUUID } = require('node:crypto');
 const { text, content, makePlan, digest } = require('./plan');
 
 const active = "('queued','preparing','submitting','blocked','verify')";
+// Include diagnostics saved by 0.3.41. Never infer retry eligibility from translated messages.
+const jobSource = `FROM jobs j JOIN drafts d ON d.batch=j.batch AND d.mediaId=j.mediaId
+  LEFT JOIN job_covers c ON c.job=j.id LEFT JOIN job_reports r ON r.job=j.id`;
+const needsCover = `(j.state='blocked' AND d.cover='' AND c.job IS NULL AND r.job IS NOT NULL
+  AND json_extract(r.report,'$.phase')='prepare' AND json_extract(r.report,'$.actions[#-1].step')='cover-required')`;
 const attachments = { photos: /\.(png|jpe?g|webp|gif|avif|bmp)$/i, video: /\.(mp4|mov|webm|mkv|avi|m4v|flv)$/i };
 function parse(row) {
   if (!row) throw new Error('素材不存在，请刷新列表。');
@@ -38,6 +43,9 @@ class Studio {
       CREATE TABLE IF NOT EXISTS job_reports(
         job INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, report TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS job_covers(
+        job INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, cover TEXT NOT NULL REFERENCES covers(id)
+      );
       CREATE UNIQUE INDEX IF NOT EXISTS once_per_account ON jobs(profileId,fingerprint)
         WHERE state <> 'cancelled';
       CREATE INDEX IF NOT EXISTS batch_jobs ON jobs(batch,state);
@@ -51,7 +59,7 @@ class Studio {
   }
   close() {
     try {
-      this.db.exec("DELETE FROM covers WHERE id NOT IN (SELECT cover FROM media UNION SELECT cover FROM drafts)");
+      this.db.exec("DELETE FROM covers WHERE id NOT IN (SELECT cover FROM media UNION SELECT cover FROM drafts UNION SELECT cover FROM job_covers)");
     } finally { this.db.close(); }
   }
   transaction(fn) {
@@ -138,8 +146,9 @@ class Studio {
   }
   inUse(profileId) { return !!this.db.prepare(`SELECT 1 FROM jobs WHERE profileId=? AND state IN ${active}`).get(profileId); }
   next() {
-    return this.db.prepare(`SELECT j.*, d.title,d.body,d.cover FROM jobs j JOIN batches b ON b.id=j.batch
+    return this.db.prepare(`SELECT j.*, d.title,d.body,COALESCE(c.cover,d.cover) AS cover FROM jobs j JOIN batches b ON b.id=j.batch
       JOIN drafts d ON d.batch=j.batch AND d.mediaId=j.mediaId
+      LEFT JOIN job_covers c ON c.job=j.id
       WHERE b.paused=0 AND j.state='queued' AND NOT EXISTS (
         SELECT 1 FROM jobs x WHERE x.profileId=j.profileId AND x.state IN ('blocked','verify','preparing','submitting')
       ) ORDER BY j.id LIMIT 1`).get();
@@ -166,16 +175,49 @@ class Studio {
   }
   jobs({batch, page=0, search='', problems=false}) {
     const needle=text(search,200,'搜索内容');
-    const where=`FROM jobs j JOIN drafts d ON d.batch=j.batch AND d.mediaId=j.mediaId WHERE j.batch=?
+    const where=`${jobSource} WHERE j.batch=?
       AND instr(lower(d.title||' '||j.profileName||' '||j.profileId),lower(?))>0
       ${problems ? "AND j.state IN ('verify','blocked')" : ''}`;
     const total=this.db.prepare('SELECT count(*) AS n '+where).get(batch,needle).n;
     const index=Math.min(Math.max(0,Math.floor(page)||0),Math.max(0,Math.ceil(total/15)-1));
-    const rows=this.db.prepare("SELECT j.id,j.state,j.profileId,j.profileName,j.note,j.receipt,d.title,d.cover<>'' AS hasCover,j.updated,EXISTS(SELECT 1 FROM job_reports WHERE job=j.id) AS hasReport "+where+
+    const rows=this.db.prepare(`SELECT j.id,j.state,j.profileId,j.profileName,j.note,j.receipt,d.title,
+      COALESCE(c.cover,d.cover)<>'' AS hasCover,j.updated,r.job IS NOT NULL AS hasReport,${needsCover} AS needsCover `+where+
       ' ORDER BY j.id LIMIT 15 OFFSET ?').all(batch,needle,15*index);
     return { rows, page:index, total };
   }
-  control({action,batch,id}) {
+  coverSelection(batch,id) {
+    const target = this.db.prepare(`SELECT d.title,j.profileId,j.profileName,b.paused ${jobSource} JOIN batches b ON b.id=j.batch
+      WHERE j.batch=? AND j.id=? AND ${needsCover}`).get(batch,id);
+    if (!target) throw new Error('该任务已变化或无需补封面，请刷新发布记录。');
+    const jobs = this.db.prepare(`SELECT j.id,j.state,j.profileId ${jobSource} WHERE j.batch=? AND
+      ((j.state='queued' AND d.cover='' AND c.job IS NULL) OR ${needsCover}) ORDER BY j.id`).all(batch);
+    // An unrelated account may advance while the user selects a file.
+    // Invalidate only the scope the user is confirming.
+    const singleToken = digest(JSON.stringify([batch,id,target.paused]));
+    const token = digest(JSON.stringify([singleToken,jobs]));
+    return { ids:jobs.map(j => j.id), preview:{ ...target, batch, id, total:jobs.length,
+      accounts:new Set(jobs.map(j => j.profileId)).size, singleToken, token } };
+  }
+  coverPlan({batch,id}) { return this.coverSelection(batch,id).preview; }
+  applyCover({batch,id,cover,all,token}) {
+    return this.transaction(() => {
+      const {preview,ids} = this.coverSelection(batch,id);
+      if (typeof all !== 'boolean' || token !== (all ? preview.token : preview.singleToken)) {
+        throw new Error('批次进度已变化，请重新打开补封面窗口。');
+      }
+      if (!this.hasCover(cover)) throw new Error('封面已失效，请重新添加。');
+      // A shared draft may also belong to another account, including an already submitted job.
+      const insert = this.db.prepare('INSERT INTO job_covers VALUES(?,?)');
+      const retry = this.db.prepare("UPDATE jobs SET state='queued',note='',updated=? WHERE id=? AND batch=?");
+      for (const job of all ? ids : [id]) {
+        insert.run(job,cover);
+        retry.run(Date.now(),job,batch);
+      }
+    });
+  }
+  control(input) {
+    const {action,batch,id} = input;
+    if (action==='add-cover') return this.applyCover(input);
     if (!this.submitted(batch)) throw new Error('该批次不存在。');
     if (action==='pause'||action==='resume') {
       this.db.prepare('UPDATE batches SET paused=? WHERE id=?').run(action==='pause'?1:0,batch);

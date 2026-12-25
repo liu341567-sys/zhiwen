@@ -246,3 +246,78 @@ test('old blocked jobs survive diagnostics migration without retry and reports p
     assert.equal(store.next(),undefined);
   } finally { store.close(); rmSync(dir,{recursive:true,force:true}); }
 });
+
+const coverReport = { schema:'qiye.editor/1', platform:'baijiahao', version:'0.3.41', source:'worker', phase:'prepare',
+  draft:{title:'empty',body:'empty',cover:false}, suppliedCover:false,
+  actions:[{step:'locate-editor'},{step:'check-existing-draft'},{step:'cover-required'}] };
+
+test('0.3.41 missing cover tasks can be repaired separately without altering the other account, the article or the paused queue', () => {
+  const dir = mkdtempSync(path.join(tmpdir(),'qiye-cover-'));
+  const file = path.join(dir,'studio.sqlite');
+  let store = new Studio(file);
+  try {
+    const batch = 'previous';
+    const [mediaId] = media(store,1);
+    store.enqueue(batch,store.plan(request([mediaId],['甲','乙'],'all'),profiles));
+    const [a,b] = store.jobs({batch}).rows;
+    for (const job of [a,b]) {
+      store.transition(job.id,'queued','blocked','请取消此条后重新分配');
+      store.saveReport(job.id,coverReport);
+    }
+    store.db.exec('DROP TABLE job_covers');
+    store.db.close(); // The 0.3.41 shutdown did not query job_covers.
+    store = new Studio(file);
+    const plan = store.coverPlan({batch,id:a.id});
+    assert.equal(plan.total,2);
+    assert.equal(plan.paused,1);
+    const cover = store.putCover(Buffer.from('single-task'));
+    const input = {action:'add-cover',batch,id:a.id,token:plan.singleToken,cover,all:false};
+    assert.throws(()=>store.control({...input,cover:'missing'}),/已失效/);
+    assert.throws(()=>store.control({...input,id:b.id}),/变化/);
+    assert.throws(()=>store.control({...input,all:true}),/变化/);
+    store.control(input);
+    assert.throws(()=>store.control(input),/无需补封面/);
+    assert.equal(store.next(),undefined);
+    assert.deepEqual(store.jobs({batch}).rows.map(x=>[x.state,x.hasCover,!!x.needsCover]),
+      [['queued',1,false],['blocked',0,true]]);
+    assert.equal(store.read(mediaId).cover,'');
+    assert.deepEqual(store.report(b.id),coverReport);
+    store.close();
+    store = new Studio(file);
+    assert.equal(store.next(),undefined);
+    store.control({action:'resume',batch});
+    assert.equal(store.next().id,a.id);
+    assert.equal(store.getCover(store.next().cover).toString(),'single-task');
+    assert.throws(()=>store.plan(request([mediaId],['甲']),profiles),/已有同内容/);
+  } finally { store.close(); rmSync(dir,{recursive:true,force:true}); }
+});
+
+test('bulk cover repair checks the batch snapshot and excludes existing covers, other failures and all in-flight or final jobs', t => {
+  const { store } = setup(t);
+  const batch = 'multiple';
+  const existing = store.putCover(Buffer.from('existing'));
+  const cover = store.putCover(Buffer.from('replacement'));
+  const ids = media(store,11);
+  const input = request(ids,['甲']);
+  input.articles[9].edit = {...article(9),cover:existing};
+  store.enqueue(batch,store.plan(input,profiles));
+  const rows = store.jobs({batch}).rows;
+  for (const [i,state] of ['blocked','blocked','blocked','submitted','verify','cancelled','preparing','submitting'].entries()) {
+    store.transition(rows[i].id,'queued',state);
+    store.saveReport(rows[i].id, i === 2 ? {...coverReport,actions:[{step:'existing-draft'}]} : coverReport);
+    if (i > 1) assert.throws(()=>store.coverPlan({batch,id:rows[i].id}),/无需补封面/);
+  }
+  const id = rows[0].id;
+  const initial = store.coverPlan({batch,id});
+  assert.equal(initial.total,4);
+  const change = {action:'add-cover',batch,id,cover,token:initial.token,all:true};
+  store.transition(rows[10].id,'queued','cancelled');
+  assert.throws(()=>store.control(change),/进度已变化/);
+  assert.equal(store.jobs({batch}).rows[0].hasCover,0);
+  const current = store.coverPlan({batch,id});
+  assert.equal(current.total,3);
+  store.control({...change,token:current.token});
+  const after = store.jobs({batch}).rows;
+  assert.deepEqual(after.filter(j=>j.hasCover).map(j=>j.id),[0,1,8,9].map(i=>rows[i].id));
+  assert.deepEqual(after.map(j=>j.state),['queued','queued','blocked','submitted','verify','cancelled','preparing','submitting','queued','queued','cancelled']);
+});

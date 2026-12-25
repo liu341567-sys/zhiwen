@@ -23,7 +23,7 @@ async function prepare(inspector, { url, title, body, jpeg }) {
   const started = Date.now();
   const steps = [];
   const mark = step => steps.push({step,elapsedMs:Date.now()-started});
-  let draft;
+  let draft, startedWriting = false;
   globalThis.qiyeDiagnostic = () => ({ page:inspector.snapshot(), actions:steps, draft, suppliedCover:!!jpeg });
   const check = () => {
     if (location.href !== url || !inspector.accessible()) throw new Error('请在此环境完成百家号登录或平台验证后重试。');
@@ -75,7 +75,7 @@ async function prepare(inspector, { url, title, body, jpeg }) {
     if (!emptyField(state.title)) found.push(state.title === 'media' ? '标题内的媒体' : '标题');
     if (!emptyField(state.body)) found.push(state.body === 'media' ? '正文内的媒体或链接' : '正文');
     if (state.cover) found.push('封面');
-    throw new Error('检测到已有稿件（' + found.join('、') + '），已保留。请在百家号保存原稿并打开空白文章页后重试。');
+    throw new Error('检测到已有稿件（' + found.join('、') + '），已停止写入。请在百家号将原稿存入草稿箱并退出编辑后重试。');
   }
   async function writeTitle(field, editor) {
     mark('fill-title');
@@ -91,6 +91,7 @@ async function prepare(inspector, { url, title, body, jpeg }) {
     }
     const live = checkFields(field,editor);
     if (!emptyField(live.title) || !emptyField(live.body) || live.cover) protectDraft(live);
+    startedWriting = true;
     if (field.isContentEditable) {
       document.execCommand('insertText', false, title);
     } else {
@@ -126,14 +127,18 @@ async function prepare(inspector, { url, title, body, jpeg }) {
     await delay(450);
   }
 
+  function missingCover() {
+    mark('cover-required');
+    return '此账号需要封面，请在发布记录点「补封面」后继续。';
+  }
   async function uploadCover() {
     if (coverModes().length || (jpeg && !modernCover())) {
-      const choice = await until(mode, jpeg ? '未识别单图封面模式，请采集页面。' : '此账号需要封面，请取消此条并补充封面后重新分配。', 3500);
+      const choice = await until(mode, jpeg ? '未识别单图封面模式，请采集页面。' : missingCover, 3500);
       if (!selected(choice)) choice.click();
       await until(() => selected(mode()), '封面模式未能选中。');
     }
     if (!jpeg) {
-      if (modernCover() && !mode()) throw new Error('此页面需要封面，请取消此条并补充封面后重新分配。');
+      if (modernCover() && !mode()) throw new Error(missingCover());
       return;
     }
     mark('open-cover');
@@ -223,10 +228,7 @@ async function prepare(inspector, { url, title, body, jpeg }) {
     }
     if (!empty(draft) && !restored(draft)) protectDraft(draft);
     if (field.maxLength > 0 && title.length > field.maxLength) throw new Error('标题超出平台长度限制。');
-    if (!jpeg && modernCover() && !mode()) {
-      mark('cover-required');
-      throw new Error('此账号需要封面，请取消此条后重新分配，并在「必填信息」选择共用封面或独立封面。');
-    }
+    if (!jpeg && (modernCover() || coverModes().length) && !mode()) throw new Error(missingCover());
     await delay(300);
     const stable = checkFields(field,editor);
     if (restored(draft) && restored(stable)) {
@@ -283,7 +285,9 @@ async function prepare(inspector, { url, title, body, jpeg }) {
       } catch (error) { return { error: error.message }; }
     };
     return { ready: true };
-  } catch (error) { return { error: error.message }; }
+  } catch (error) {
+    return { error: error.message, occupied: !startedWriting && steps.at(-1)?.step === 'existing-draft' };
+  }
 }
 
 function readReceipt(raw) {
@@ -335,7 +339,16 @@ async function watchReceipt(wc) {
   } };
 }
 
-async function deliverArticle(session, task, { cover, signal, beforeSubmit }) {
+const reopen = Symbol('occupied editor before writing');
+async function deliverArticle(session, task, options) {
+  const first = await attemptEditor(session, task, options, false);
+  // Only retry a read-only inspection. Each attempt owns its window and
+  // shares the account session without clearing drafts, storage or cookies.
+  if (first === reopen) return attemptEditor(session, task, options, true);
+  return first;
+}
+
+async function attemptEditor(session, task, { cover, signal, beforeSubmit }, alternate) {
   signal.throwIfAborted();
   const { BrowserWindow } = require('electron');
   const worker = new BrowserWindow({
@@ -366,7 +379,8 @@ async function deliverArticle(session, task, { cover, signal, beforeSubmit }) {
     })]);
   }
   try {
-    await bounded(wc.loadURL(EDITOR_URL).catch(() => {
+    const entry = alternate ? EDITOR_URL + '&is_from_cms=1' : EDITOR_URL;
+    await bounded(wc.loadURL(entry, { extraHeaders:'Cache-Control: no-cache\r\n' }).catch(() => {
       throw new Error('无法打开百家号编辑器，请检查登录状态和网络。');
     }), 35000);
     const url = wc.getURL();
@@ -374,6 +388,8 @@ async function deliverArticle(session, task, { cover, signal, beforeSubmit }) {
     phase = 'prepare';
     const data = { url, title: task.title, body: task.body, jpeg: cover?.toString('base64') };
     const ready = await bounded(run('(' + prepare + ')(' + inspectorCode + ',' + JSON.stringify(data) + ')'), 95000);
+    if (ready?.occupied && !alternate && wc.getURL() === url && !wc.isLoadingMainFrame()) return reopen;
+    if (ready?.occupied && alternate) throw new Error('两个新建入口都恢复了稿件。' + ready.error);
     if (!ready?.ready) throw new Error(ready?.error || '未能准备文章。');
     observe = await bounded(watchReceipt(wc), 5000);
     if (wc.getURL() !== url || wc.isLoadingMainFrame()) throw new Error('发布页面已改变。');
@@ -400,7 +416,7 @@ async function deliverArticle(session, task, { cover, signal, beforeSubmit }) {
         } catch { detail = { page:{match:'unavailable'}, actions:[] }; }
       }
       error.diagnostic = { schema:'qiye.editor/1', platform:'baijiahao', source:'worker', version,
-        phase, elapsedMs:Date.now()-started, ...detail };
+        phase, editorAttempt:alternate ? 2 : 1, elapsedMs:Date.now()-started, ...detail };
     }
     throw error;
   } finally {
