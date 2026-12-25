@@ -76,8 +76,13 @@ function mountRecorder(inspector, version, nativeWindow) {
   const steps = [];
   const listeners = new Map();
   const signals = new AbortController();
-  const labels = {title:'标题',body:'正文',publish:'发布',cover:'封面',file:'文件选择',button:'按钮',input:'输入框',choice:'选项',confirm:'确认'};
+  const labels = {title:'标题',body:'正文',publish:'发布',cover:'封面',file:'文件选择',button:'按钮',input:'输入框',choice:'选项',confirm:'确认','cover-confirm':'封面确认'};
   const events = {click:'点击',focusin:'聚焦',input:'输入',change:'更改'};
+  const describePage = page => {
+    if (page.match !== 'ready') return page.message;
+    const field = {empty:'空白',spacing:'仅空白符',placeholder:'占位提示',text:'有文字',media:'含媒体或链接'};
+    return '标题' + field[page.fields.title] + ' · 正文' + field[page.fields.body];
+  };
   const update = () => {
     heading.textContent = running ? '正在记录 · ' + steps.length + ' 步' : '栖页 · 页面采集器';
     startButton.textContent = running ? '停止并预览' : steps.length || initial ? '重新记录' : '开始记录';
@@ -94,6 +99,8 @@ function mountRecorder(inspector, version, nativeWindow) {
     let role = 'button';
     if (frame && inspector.trustedFrame(frame)) role = 'body';
     else if (el.matches('[data-testid=publish-btn]') || /^(确认|立即|定时|确认立即)?发布$/.test(action)) role = 'publish';
+    else if (el.matches('button.cheetah-btn-primary') && inspector.coverConfirmation(el) &&
+      el.closest('.cheetah-modal,[role=dialog]')?.querySelector('.cheetah-upload-select,.choose-cover-local-upload')) role = 'cover-confirm';
     else if (/^(确认|确定|完成)$/.test(action)) role = 'confirm';
     else if (el.matches('input[type=file]')) role = 'file';
     else if (el.closest('#bjhNewsCover,.coverUploaderView,.cheetah-upload-select') || /^(单图|三图|无图|选择封面|本地图片|本地上传|正文\/本地上传)$/.test(action)) role = 'cover';
@@ -111,6 +118,7 @@ function mountRecorder(inspector, version, nativeWindow) {
     // Coalesce consecutive text edits without counting characters or keystrokes.
     if (event.type === 'input' && lastTarget === el && steps.at(-1)?.type === 'input') return;
     const description = inspector.describe(el,role);
+    if (role === 'cover-confirm') description.selection = inspector.coverConfirmation(el);
     steps.push({ type:event.type, elapsedSeconds:Math.floor((Date.now()-started)/1000), target:description });
     lastTarget = el;
     update();
@@ -151,12 +159,12 @@ function mountRecorder(inspector, version, nativeWindow) {
     if (running || !endReason) endReason = reason;
     stop();
     const page = inspector.snapshot();
-    status.textContent = page.message;
+    status.textContent = describePage(page);
     const report = { schema:'qiye.editor/1', platform:'baijiahao', source:nativeWindow ? 'window' : 'userscript',
       version, endReason, initial, page, actions:steps };
     preview.value = JSON.stringify(report,null,2);
     preview.hidden = footer.hidden = false;
-    notice.textContent = '核对后可将 JSON 发给开发者。报告不含账号名、输入值和网址参数。';
+    notice.textContent = '本报告记录手动操作。排查自动发布请优先导出「发布记录 → 查看诊断报告」中的任务报告。';
     update();
   }
   const startButton = button(controls,'record','开始记录',() => {
@@ -167,7 +175,7 @@ function mountRecorder(inspector, version, nativeWindow) {
     running = true;
     initial = inspector.snapshot();
     preview.hidden = footer.hidden = true;
-    status.textContent = initial.message;
+    status.textContent = describePage(initial);
     notice.textContent = '记录中，可收起面板操作。完成后点击「停止并预览」。';
     update();
     syncDocuments();
@@ -204,7 +212,7 @@ function mountRecorder(inspector, version, nativeWindow) {
   window.addEventListener('submit',preventPublish,{capture:true,signal:signals.signal});
   document.documentElement.append(host);
   status.textContent = '等待页面就绪，可直接生成结构报告。';
-  setTimeout(() => { if (!initial && preview.hidden) status.textContent = inspector.snapshot().message; },1500);
+  setTimeout(() => { if (!initial && preview.hidden) status.textContent = describePage(inspector.snapshot()); },1500);
   return true;
 }
 module.exports = { mountRecorder };

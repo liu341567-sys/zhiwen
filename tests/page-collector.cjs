@@ -21,6 +21,10 @@ const sample = `<!doctype html><meta charset="UTF-8">
     id="PRIVATE_ID" class="FeEditorApp PRIVATE_CLASS" data-extra="PRIVATE_DATA"></div></div>
   <iframe id="ueditor_0" srcdoc="<body contenteditable='true'></body>"></iframe>
   <div id="bjhNewsCover"><div id="upload" aria-label="PRIVATE_ARIA">选择封面</div></div>
+  <div role="dialog" id="cover-choice" hidden>
+    <div class="cheetah-upload-select"><span><input type="file" hidden></span>点击本地上传</div>
+    <button id="cover-save" class="cheetah-btn-primary">确定 (1)</button>
+  </div>
   <button id="submit" data-testid="publish-btn" onclick="window.posted=true">立即发布</button>
   <input type="hidden" name="token" value="PRIVATE_TOKEN">
   <input type="password" hidden value="PRIVATE_PASSWORD">
@@ -86,6 +90,8 @@ async function run() {
     await page.frameLocator('iframe').locator('body').click();
     await page.keyboard.insertText('PRIVATE_BODY');
     await page.locator('#upload').click();
+    await page.evaluate(()=>document.getElementById('cover-choice').hidden=false);
+    await page.locator('#cover-save').click();
     await tools.click('record');
     const report = await tools.report();
     assert.equal(report.source,'window');
@@ -93,6 +99,10 @@ async function run() {
     assert.ok(report.actions.some(x=>x.type==='input' && x.target.role==='title'));
     assert.ok(report.actions.some(x=>x.type==='input' && x.target.role==='body' && x.target.frame==='#ueditor_0'));
     assert.ok(report.actions.some(x=>x.type==='click' && x.target.role==='cover'));
+    assert.ok(report.actions.some(x=>x.target.role==='cover-confirm' && x.target.selection==='single'));
+    assert.deepEqual(report.initial.fields,{title:'empty',body:'empty'});
+    assert.deepEqual(report.page.fields,{title:'text',body:'text'});
+    assert.deepEqual(report.page.coverConfirmations,['single']);
     assert.ok(report.page.controls.find(c=>c.role==='body').selector);
     const file = path.join(directory,'page.json');
     await app.evaluate(({dialog},file)=>{
@@ -121,6 +131,22 @@ async function run() {
     assert.equal(snapshot.page.match,'ready');
     assert.deepEqual(snapshot.actions,[]);
     const inspect = () => web.evaluate('(' + inspectorCode + ').snapshot()');
+    const draft = async html => {
+      await web.evaluate(value=>{ document.querySelector('iframe').contentDocument.body.innerHTML=value; },html);
+      return web.evaluate('(' + inspectorCode + ').fieldState(document.querySelector("iframe").contentDocument.body,"PRIVATE_BODY")');
+    };
+    assert.equal(await draft('<p>&nbsp;&#8203;&#65279;<br></p>'),'spacing');
+    assert.equal(await draft('<div contenteditable="false" class="holderText-123">请输入正文</div><p><br></p>'),'placeholder');
+    assert.equal(await draft('<p>请输入正文</p>'),'text');
+    assert.equal(await draft('<span class="placeholder">PRIVATE_BODY2</span>'),'text');
+    assert.equal(await draft('<div class="holderText">请输入正文</div><p>PRIVATE_BODY2</p>'),'text');
+    assert.equal(await draft('<p>PRIVATE_BODY</p>'),'matches');
+    assert.equal(await draft('<p>PRIVATE_BODY</p><p hidden>PRIVATE_OTHER</p>'),'text');
+    assert.equal(await draft('<button contenteditable="false"><svg aria-hidden="true"></svg></button><p><br></p>'),'empty');
+    for (const html of ['<img src="data:,">','<video></video>','<svg></svg>','<table></table>','<a href="/test">PRIVATE_BODY</a>']) {
+      assert.equal(await draft(html),'media');
+    }
+    await draft('');
     await web.evaluate(()=>document.querySelector('[data-testid]').remove());
     assert.equal((await inspect()).match,'missing-title');
     await web.evaluate(()=>document.body.insertAdjacentHTML('beforeend','<input placeholder="请输入标题">'));

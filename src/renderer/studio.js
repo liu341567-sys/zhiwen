@@ -214,7 +214,7 @@ window.createStudioController = ({ api, notify, action }) => {
       `<div class="qs-rule"><div class="qs-summary"><div><strong>批量封面</strong>${sub('仅用于 ' + bare + ' 篇未指定封面的文章，不改变素材库。')}</div>
         ${row((fallbackCover ? thumb(fallbackCover) + link('clear-default','移除') : '') + btn('cover-default', fallbackCover ? '更换封面' : '选择共用封面'))}</div>
         ${check('topics','在正文末尾追加已识别的 #话题# 文本（可选）',addTopics)}
-        ${bare && !fallbackCover ? sub('未配图的文章将尝试使用无图模式。若账号要求封面，任务会暂停，建议提前选择。') : ''}</div>`;
+        ${bare && !fallbackCover ? sub('百家号页面如仅提供「单图 / 三图」，请先选择共用封面或逐篇配图。未配图的任务仅能在支持无图的账号执行。') : ''}</div>`;
     get('filters').innerHTML = `<div class="qs-row qs-tools">${search('搜索标题、话题或编号')}${check('only','只看需修改',only)}</div>`;
     paginate(articles.filter(x => (!only || x.problem) && matches(x.id, x.title, ...x.topics)), x =>
       `<div class="qs-entry"><div class="qs-item">${badge('article', x.cover || fallbackCover)}
@@ -257,7 +257,7 @@ window.createStudioController = ({ api, notify, action }) => {
   const jobNames = { queued:'等待中', preparing:'准备中', submitting:'提交中', submitted:'已提交', verify:'待核实', blocked:'待处理', cancelled:'已取消' };
   function historyRow(x) {
     const issue = ['blocked','verify'].includes(x.state);
-    const account = x.profileName + ' · ' + x.profileId.slice(0,8);
+    const account = x.profileName + ' · ' + x.profileId.slice(0,8) + (issue ? x.hasCover ? ' · 已配封面' : ' · 未配封面' : '');
     const tools = issue ? link('collect','采集页面',x.profileId) + link('open','查看账号',x.profileId) + (x.state === 'blocked' ?
       link('retry','重试',x.id) + link('skip','取消此条',x.id) : link('resolve','核实结果',x.id)) : '';
     return `<div class="qs-entry"><div class="qs-copy"><span class="qs-name">${esc(x.title)}</span>
@@ -430,8 +430,18 @@ window.createStudioController = ({ api, notify, action }) => {
   async function openReport(id) {
     const report = await request('report',Number(id));
     const steps = { navigation:'进入页面', prepare:'准备稿件', submit:'等待平台回执' };
-    const location = report.page?.message || '页面跳转或无法读取';
+    const stages = {
+      'existing-draft':'已有稿件保护，未提交', 'cover-required':'此页面要求封面，未提交',
+      'fill-title':'填写标题', 'fill-body':'填写正文', 'check-cover':'核对封面模式',
+      'open-cover':'打开封面弹窗','upload-cover':'等待封面上传','check-cover-preview':'等待裁剪预览',
+      'check-cover-confirm':'等待单图确认按钮','confirm-cover':'等待封面回显','check-publish':'核对发布条件'
+    };
+    const location = stages[report.actions?.at(-1)?.step] || report.page?.message || '页面跳转或无法读取';
+    const field = {empty:'空白',spacing:'仅空白符',placeholder:'占位提示',text:'已有文字',media:'媒体或链接',matches:'与本次稿件相同'};
+    const draft = report.draft;
     openModal('百家号任务诊断', '<div class="qs-full"><strong>' + esc(steps[report.phase]) + ' · ' + esc(location) + '</strong>' +
+      (draft ? sub('稿件检查结果　标题 ' + field[draft.title] + ' · 正文 ' + field[draft.body] + ' · ' +
+        (draft.cover ? '页面已有封面' : report.suppliedCover ? '任务已配封面' : '任务未配封面')) : '') +
       sub('以下是失败当时的后台页面结构和脚本步骤。可直接导出，无需重试发布。') +
       '</div><textarea id="qs-report" class="qs-full" readonly aria-label="任务诊断报告" rows="12"></textarea>',
       btn('copy-report','复制报告') + primary('export-report','导出 JSON'), { reportId:Number(id) });

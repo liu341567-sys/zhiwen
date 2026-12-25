@@ -37,6 +37,49 @@ function createInspector(finder) {
     .filter(el => !el.closest(excluded) && /^(立即)?发布$/.test(label(el)));
   const coverModes = () => find('label.cheetah-radio-wrapper,#bjhNewsCover [role=radio]')
     .filter(el => /^(单图|三图|无图|无封面)$/.test(label(el)));
+  const coverConfirmation = el => {
+    const text = label(el).replace(/（/g,'(').replace(/）/g,')');
+    if (/^(确定|确认|完成)$/.test(text)) return 'plain';
+    if (/^(确定|确认|完成)\(1\)$/.test(text)) return 'single';
+    if (/^(确定|确认|完成)\(\d+\)$/.test(text)) return 'wrong-count';
+    return null;
+  };
+
+  // Editor controls may contain non-author UI and caret markers even when
+  // visually empty. Never infer emptiness from the prompt text alone.
+  const normalize = text => text.replace(/\u00a0/g,' ').replace(/\r\n?/g,'\n').replace(/[\u200b\ufeff]/g,'').trim();
+  const blank = text => !text.replace(/[\s\u200b-\u200f\u2060\ufeff]/g,'');
+  const objects = 'img,video,audio,iframe,table,object,embed,svg,canvas,hr,attachment,input,textarea,select,a[href]';
+  const hints = '[data-lexical-placeholder],[class*="placeholder" i],[class*="holderText" i],[data-placeholder][contenteditable=false]';
+  const promptLike = el => /^(?:请输入(?:文章)?(?:标题|正文|正文内容)|在此输入(?:标题|正文))(?:[（(]\d+[-–~至]\d+字[)）])?[.。…]*$/
+    .test(label(el));
+  const isHint = el => promptLike(el) && !el.querySelector('img,video,audio,iframe,table,object,embed,canvas,a[href],input,textarea');
+  function fieldState(el, expected) {
+    const plain = el.matches('textarea,input');
+    const value = plain ? el.value : el.innerText;
+    let raw = plain ? value : el.textContent;
+    if (!plain) {
+      const placeholders = [...el.querySelectorAll(hints)].filter(isHint);
+      const decoration = 'svg[aria-hidden=true],button[contenteditable=false] svg,[role=button][contenteditable=false] svg';
+      const media = [...el.querySelectorAll(objects)].find(n =>
+        !n.matches(decoration) && !placeholders.some(p => p.contains(n)));
+      if (media) return 'media';
+      if (placeholders.length || el.querySelector('style,script,template,noscript')) {
+        // Work only on a detached copy. Never delete placeholder nodes, even
+        // when a delayed draft is restored inside the original editor.
+        const copy = el.cloneNode(true);
+        for (const n of copy.querySelectorAll('style,script,template,noscript')) n.remove();
+        for (const n of copy.querySelectorAll(hints)) if (isHint(n)) n.remove();
+        raw = copy.textContent;
+        if (placeholders.length && blank(raw)) return 'placeholder';
+      }
+    }
+    if (blank(raw) && blank(value)) return raw.length ? 'spacing' : 'empty';
+    if (expected !== undefined && !blank(expected) && normalize(value) === normalize(expected) &&
+        normalize(raw).replace(/\n/g,'') === normalize(expected).replace(/\n/g,'')) return 'matches';
+    return 'text';
+  }
+  const emptyField = state => ['empty','spacing','placeholder'].includes(state);
 
   function locate() {
     const fields = find(titleField).filter(el => !el.closest(excluded) && isWritable(el));
@@ -126,7 +169,11 @@ function createInspector(finder) {
       match: reason, message: reasons[reason], readyState: document.readyState,
       viewport: [innerWidth,innerHeight], visibility: document.visibilityState, dialogCount: dialogs().length,
       titleCount: titles.length, bodyCount: bodies.length, publishCount: actionButtons.length,
+      fields: { title:titles.length === 1 ? fieldState(titles[0]) : null,
+        body:bodies.length === 1 ? fieldState(bodies[0]) : null },
       coverPanel: !!document.querySelector('#bjhNewsCover'), coverModes: modes.map(label).slice(0,6),
+      coverConfirmations: dialogs().flatMap(d=>find('button.cheetah-btn-primary',d))
+        .map(coverConfirmation).filter(Boolean).slice(0,6),
       frames: frameList.slice(0,8).map(f => ({ selector:selector(f), recognized:trustedFrame(f),
         accessible: !!f.contentDocument, bodyEditable: !!f.contentDocument?.body?.isContentEditable })),
       controls: [...describeSet(titles,'title'), ...describeSet(bodies,'body'), ...describeSet(actionButtons,'publish'),
@@ -134,6 +181,6 @@ function createInspector(finder) {
     };
   }
   return { locate, reasons, snapshot, inEditor, accessible, needsLogin, visible, enabled, label, find, dialogs, frames,
-    publishButtons, coverModes, describe, sensitive, titleZone, isTitle, trustedFrame };
+    publishButtons, coverModes, coverConfirmation, fieldState, emptyField, promptLike, describe, sensitive, titleZone, isTitle, trustedFrame };
 }
 module.exports = { createInspector };

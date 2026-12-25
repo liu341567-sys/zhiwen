@@ -171,7 +171,7 @@ class Studio {
       ${problems ? "AND j.state IN ('verify','blocked')" : ''}`;
     const total=this.db.prepare('SELECT count(*) AS n '+where).get(batch,needle).n;
     const index=Math.min(Math.max(0,Math.floor(page)||0),Math.max(0,Math.ceil(total/15)-1));
-    const rows=this.db.prepare('SELECT j.id,j.state,j.profileId,j.profileName,j.note,j.receipt,d.title,j.updated,EXISTS(SELECT 1 FROM job_reports WHERE job=j.id) AS hasReport '+where+
+    const rows=this.db.prepare("SELECT j.id,j.state,j.profileId,j.profileName,j.note,j.receipt,d.title,d.cover<>'' AS hasCover,j.updated,EXISTS(SELECT 1 FROM job_reports WHERE job=j.id) AS hasReport "+where+
       ' ORDER BY j.id LIMIT 15 OFFSET ?').all(batch,needle,15*index);
     return { rows, page:index, total };
   }

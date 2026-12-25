@@ -62,17 +62,19 @@ const modern = `<!doctype html><meta charset="utf-8">
   <div data-testid="news-title-input" class="secret-title-876543">
     <div class="FeEditorApp" contenteditable="true" data-lexical-editor="true" role="textbox"><p><br></p></div>
   </div>
-  <iframe id="ueditor_0" srcdoc="<body contenteditable='true'><p><br></p></body>"></iframe>
-  <div id="bjhNewsCover"><label role="radio" aria-checked="true">单图</label>
-    <button onclick="document.getElementById('upload').hidden=false">选择封面</button></div>
+  <iframe id="ueditor_0" srcdoc="<body class='news-editor-pc' contenteditable='true'><div class='holderText' contenteditable='false'>请输入正文</div><p><br></p></body>"></iframe>
+  <div id="bjhNewsCover">
+    <label class="cheetah-radio-wrapper"><input type="radio" name="mode" checked>单图</label>
+    <label class="cheetah-radio-wrapper"><input type="radio" name="mode">三图</label>
+    <div onclick="document.getElementById('upload').hidden=false">选择封面</div></div>
   <div id="upload" role="dialog" hidden>
     <div role="tabpanel" id="dynamic-panel-local_main">
-      <label class="cheetah-upload-select">本地上传<input type="file" onchange="picture(this)"></label>
+      <div class="cheetah-upload-select">点击本地上传<span><input hidden type="file" oninput="this.seen=true" onchange="if(this.seen) picture(this)"></span></div>
       <div class="secret-imgItem"><img src="data:,"></div>
-      <div class="demo-coverItem"></div><button class="cheetah-btn-primary" onclick="cover()">确定</button>
+      <div class="demo-coverItem"></div><button class="cheetah-btn-primary" onclick="cover()">确定 （1）</button>
     </div>
   </div>
-  <button data-testid="publish-btn" onclick="post()">发布</button>
+  <button class="cheetah-btn-primary" onclick="post()">发布</button>
   <script type="module">
     import {createEditor,$getRoot,$getSelection,CONTROLLED_TEXT_INSERTION_COMMAND,COMMAND_PRIORITY_EDITOR}
       from 'data:text/javascript;base64,${lexical}';
@@ -87,6 +89,10 @@ const modern = `<!doctype html><meta charset="utf-8">
     window.lexicalTitle = () => editor.getEditorState().read(()=>$getRoot().getTextContent());
   </script>
   <script>
+    window.addEventListener('load',()=>{
+      const body = document.getElementById('ueditor_0').contentDocument.body;
+      body.addEventListener('focus',()=>body.querySelector('.holderText')?.remove());
+    });
     function picture(el) {
       const item = document.createElement('div');
       item.className = 'demo-imgItem demo-selectedItem';
@@ -132,8 +138,20 @@ async function run() {
           let content = request.url === url ? html : '<title>环境</title>';
           if (request.url === url && globalThis.scenarios[i] === 'modern') content = modern;
           if (request.url === url && globalThis.scenarios[i] === 'draft') content = content.replace('</textarea>', '他人草稿</textarea>');
+          if (request.url === url && globalThis.scenarios[i] === 'matching') {
+            globalThis.scenarios[i] = 'classic';
+            content = content.replace('</textarea>', '其他文章</textarea>').replace('true></body>', 'true>发布成功</body>')
+              .replace('<script>', '<script>document.addEventListener("input",e=>{if(e.target.matches("textarea"))wrong()});');
+          }
           if (request.url === url && globalThis.scenarios[i] === 'login') content = '<div class="pass-login-pop">请登录</div>';
           if (request.url === url && globalThis.scenarios[i] === 'missing-title') content = '<iframe id="ueditor_0" srcdoc="<body contenteditable=true></body>"></iframe>';
+          if (request.url === url && globalThis.scenarios[i] === 'media') content = content.replace('true></body>', 'true><img src=data:,></body>');
+          if (request.url === url && globalThis.scenarios[i] === 'late') {
+            content = content.replace('<script>', `<script>
+              document.querySelector('textarea').oninput=()=>setTimeout(()=>{
+                document.querySelector('iframe').contentDocument.body.textContent = 'PRIVATE_RESTORED_TEXT';
+              },30);`);
+          }
           return new Response(content,{ headers:{ 'Content-Type': 'text/html;charset=UTF-8' } });
         });
       }
@@ -219,6 +237,7 @@ async function run() {
     await go('publishing');
     await page.getByText('全部已提交').waitFor();
     const first = (await studio('batches')).batches[0];
+    assert.ok((await studio('jobs',{batch:first.id})).rows.every(row=>row.hasCover===1));
     await studio('confirm',first.id);
     assert.equal((await posts()).length,3);
 
@@ -233,14 +252,18 @@ async function run() {
     assert.ok(jobs[0].note.includes('已有稿件'));
     assert.ok(jobs[1].note.includes('登录'));
     assert.equal(jobs[0].hasReport,1);
+    assert.equal(jobs[0].hasCover,0);
     const draftReport = await studio('report',jobs[0].id);
     assert.equal(draftReport.page.match,'ready');
     assert.equal(draftReport.actions[0].step,'locate-editor');
     assert.equal(draftReport.actions.at(-1).step,'existing-draft');
+    assert.equal(draftReport.draft.title,'text');
+    assert.equal(draftReport.draft.body,'empty');
     assert.equal((await studio('report',jobs[1].id)).page.match,'login');
     assert.doesNotMatch(JSON.stringify(draftReport),/其他文章|他人草稿|账号甲|发布成功|fixture=|profileId|https:/);
     await page.locator('#qs-batches').selectOption(ticket.id);
     await press('report');
+    assert.match(await page.locator('#qs-dialog').innerText(),/已有稿件保护/);
     assert.deepEqual(JSON.parse(await page.locator('#qs-report').inputValue()),draftReport);
     const output = path.join(directory, 'task.json');
     await app.evaluate(({dialog},file)=>{
@@ -249,7 +272,7 @@ async function run() {
     await press('export-report');
     await page.waitForFunction(()=>document.querySelector('#qs-dialog[open]')===null);
     assert.deepEqual(JSON.parse(fs.readFileSync(output,'utf8')),draftReport);
-    await app.evaluate(() => { globalThis.scenarios = []; });
+    await app.evaluate(() => { globalThis.scenarios = ['matching']; });
     for (const x of jobs.slice(0,2)) await studio('control',{action:'retry',id:x.id,batch:ticket.id});
     await waitForCounts(2,0,1);
     assert.deepEqual((await posts()).slice(3).map(x => x.i),[0,1,0]);
@@ -307,6 +330,22 @@ async function run() {
     assert.equal(report.page.bodyCount,1);
     assert.deepEqual(report.actions.map(x=>x.step),['locate-editor']);
     assert.doesNotMatch(JSON.stringify(report),/不应出现在诊断中/);
+    await studio('control',{action:'skip',id:failure.id,batch:missing.id});
+    for (const scenario of ['late','media','modern']) {
+      await app.evaluate((_,scenario)=>{globalThis.scenarios=[scenario];},scenario);
+      const [media] = await studio('save',[{title:'检查'+scenario,kind:'article',body:'PRIVATE_REVIEWED_BODY'}]);
+      const task = await studio('preview',{articles:[{id:media,revision:1}],accounts:[accounts[0].id],mode:'round'});
+      await studio('confirm',task.id);
+      await waitForCounts(0,1,0);
+      const [blocked] = (await studio('jobs',{batch:task.id})).rows;
+      const diagnostic = await studio('report',blocked.id);
+      assert.equal(diagnostic.draft.body,{late:'text',media:'media',modern:'placeholder'}[scenario]);
+      assert.equal(diagnostic.actions.at(-1).step,scenario==='modern' ? 'cover-required' : 'existing-draft');
+      assert.ok(!diagnostic.actions.some(x=>x.step==='fill-body'));
+      assert.equal(diagnostic.suppliedCover,false);
+      assert.doesNotMatch(JSON.stringify(diagnostic),/PRIVATE_|https:|账号甲/);
+      await studio('control',{action:'skip',id:blocked.id,batch:task.id});
+    }
     assert.equal((await posts()).length,6);
     assert.deepEqual(errors,[]);
     console.log('Studio: one confirmation, three submissions across two partitions, guarded retries, ambiguous response, three libraries passed.');

@@ -15,11 +15,17 @@
 
 从 0.3.40 开始，后台发文脚本失败时会尽量保存当时的结构和已执行步骤。若该行有「查看诊断报告」，可直接导出这一份，**无需重试**。它与「采集页面」的前台结果互补。前者用于定位实际失败步骤，后者用于排查手动操作时页面是否发生变化。
 
-旧版本没有保留当时的网页，只能重新打开页面采集。升级后未完成批次保持暂停。确认稿件未提交并处理问题后，才对「待处理」任务选择「重试」。批次已暂停时还需要点「继续执行」，这会恢复本批其他可执行任务。
+从 0.3.41 开始，任务报告可标出触发保护的字段。旧报告不会补写这些字段。请先读 `actions` 的最后一步，`page.match` 为 `ready` 只说明标题框和正文区都找到了。
+
+- `existing-draft` 表示页面存在其他内容或不能确定为空。打开对应百家号，先保存需要保留的稿件，再进入空白文章页。不要为了重试而删除原稿。
+- `cover-required` 表示该页面需要封面。若任务显示「未配封面」，请先核对作品记录，取消这条未提交的任务，重新分配并选择共用封面或单篇封面。仅修改素材库不会改变已经确认的任务。
+- `click-publish` 或 `confirm-publish` 表示脚本已进入提交阶段。回执不明时，请先核实平台的作品记录。
+
+升级后未完成批次保持暂停。确认稿件未提交并处理问题后，才对「待处理」任务选择「重试」。批次已暂停时还需要点「继续执行」，这会恢复本批其他可执行任务。
 
 ## 独立脚本
 
-使用其他 Chromium 浏览器时，可[下载独立脚本 Qiye-Baijiahao-Collector.user.js](https://raw.githubusercontent.com/liu341567-sys/zhiwen/main/userscripts/0.3.40/Qiye-Baijiahao-Collector.user.js)。在支持用户脚本的管理器（例如 Tampermonkey）中导入此文件，或新建脚本后用该文件全文替换模板并保存。打开或刷新[百家号文章编辑页](https://baijiahao.baidu.com/builder/rc/edit?type=news)，按上文第 3、4 步操作。结束后可停用脚本。
+使用其他 Chromium 浏览器时，可[下载独立脚本 Qiye-Baijiahao-Collector.user.js](https://raw.githubusercontent.com/liu341567-sys/zhiwen/v0.3.41/userscripts/0.3.41/Qiye-Baijiahao-Collector.user.js)。在支持用户脚本的管理器（例如 Tampermonkey）中导入此文件，或新建脚本后用该文件全文替换模板并保存。打开或刷新[百家号文章编辑页](https://baijiahao.baidu.com/builder/rc/edit?type=news)，按上文第 3、4 步操作。结束后可停用脚本。
 
 独立版使用当前浏览器的登录状态，不会导入栖页的会话。它只在记录期间尝试拦截已识别的提交操作，无法提供栖页采集窗口的网络拦截。排查栖页内的失败时请优先使用内置入口。
 
@@ -31,6 +37,8 @@
 | `page.match` | `ready` 仅表示已定位标题和正文。`missing-title` 和 `missing-body` 表示对应控件缺失。`ambiguous-*` 表示候选过多。`inaccessible-frame` 表示正文框架不可访问。`login` 表示需要登录或验证 |
 | `page.controls`、`page.frames` | 控件类别、受限 CSS 定位符、是否可编辑、框架可访问性、封面模式等。不能安全提取的定位符留空 |
 | `actions` | 后台执行步骤，或手动记录的点击、聚焦、输入及更改类型和相对时间。手动记录最多 2 分钟或 100 步 |
+| `draft`、`suppliedCover` | 后台检查时的标题、正文、已有封面状态，以及本次任务是否配图。`matches` 表示与核对稿相符。其他状态包括空白、空白字符、提示、文字、媒体或链接 |
+| `page.fields`、`page.coverConfirmations` | 快照中的控件内容类型和封面确认按钮类别。手动记录中的 `cover-confirm` 表示一次封面确认操作，不代表文章已经发布 |
 | `initial`、`page` | 手动记录开始和结束时的结构，可对比页面延迟加载或控件变化 |
 
 报告保存在本机，不会自动上传。不记录输入值、按键、稿件、文件名、账号名、Cookie、网址参数、网络报文、截图或完整网页。手动记录只监听文章页和可访问的已识别正文框架。跨域框架不会被读取。请勿附送浏览器数据目录或登录凭证。

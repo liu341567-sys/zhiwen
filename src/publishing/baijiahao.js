@@ -17,13 +17,14 @@ function isNewArticle(raw) {
 // This function runs only in an isolated world on a new Baijiahao editor.
 // The remote page gets no preload, IPC bridge, filesystem access or credentials.
 async function prepare(inspector, { url, title, body, jpeg }) {
-  const { visible, find, enabled, dialogs, label, coverModes } = inspector;
+  const { visible, find, enabled, dialogs, label, coverModes, coverConfirmation, fieldState, emptyField } = inspector;
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-  const unique = nodes => nodes.length === 1 && nodes[0];
+  const unique = nodes => nodes.length === 1 ? nodes[0] : null;
   const started = Date.now();
   const steps = [];
   const mark = step => steps.push({step,elapsedMs:Date.now()-started});
-  globalThis.qiyeDiagnostic = () => ({ page:inspector.snapshot(), actions:steps });
+  let draft;
+  globalThis.qiyeDiagnostic = () => ({ page:inspector.snapshot(), actions:steps, draft, suppliedCover:!!jpeg });
   const check = () => {
     if (location.href !== url || !inspector.accessible()) throw new Error('请在此环境完成百家号登录或平台验证后重试。');
   };
@@ -38,9 +39,6 @@ async function prepare(inspector, { url, title, body, jpeg }) {
     throw new Error(typeof reason === 'function' ? reason() : reason);
   }
 
-  const normalize = s => s.replace(/\u00a0/g, ' ').replace(/\u200b/g, '').replace(/\r\n?/g, '\n').trim();
-  const readTitle = field => normalize(field.isContentEditable ? field.innerText : field.value);
-  const hasMedia = e => e.querySelector('img,video,audio,iframe,table,object,embed,svg,canvas');
   const getEditor = () => {
     const match = inspector.locate();
     return match.reason === 'ready' && match;
@@ -56,6 +54,77 @@ async function prepare(inspector, { url, title, body, jpeg }) {
     '#bjhNewsCover img[class*="coverImg"],#bjhNewsCover [class*="coverWrapper"] img').some(
     n => n.tagName === 'IMG' ? n.complete && n.naturalWidth > 0 : getComputedStyle(n).backgroundImage.includes('url('));
   const coverOK = () => (!coverModes().length || selected(mode())) && (!jpeg || coverImage());
+
+  // A page can restore an old article asynchronously, including when an
+  // editor first receives focus. Observe without clearing or saving it.
+  function inspectDraft(field,editor) {
+    return { title:fieldState(field,title), body:fieldState(editor,body), cover:coverImage() };
+  }
+  function checkFields(field,editor) {
+    check();
+    const current = getEditor();
+    if (current?.field !== field || current.editor !== editor || dialogs().length) {
+      throw new Error('编辑区已变化或出现弹窗，请查看账号后重试。');
+    }
+    return inspectDraft(field,editor);
+  }
+  function protectDraft(state) {
+    draft = state;
+    mark('existing-draft');
+    const found = [];
+    if (!emptyField(state.title)) found.push(state.title === 'media' ? '标题内的媒体' : '标题');
+    if (!emptyField(state.body)) found.push(state.body === 'media' ? '正文内的媒体或链接' : '正文');
+    if (state.cover) found.push('封面');
+    throw new Error('检测到已有稿件（' + found.join('、') + '），已保留。请在百家号保存原稿并打开空白文章页后重试。');
+  }
+  async function writeTitle(field, editor) {
+    mark('fill-title');
+    field.focus();
+    if (field.isContentEditable) {
+      // Allow Lexical to reconcile the caret before sending the editing event.
+      const selection = document.getSelection();
+      selection.collapse(field.querySelector('p') || field, 0);
+      await delay(100);
+      if (document.activeElement !== field || !selection.isCollapsed || !field.contains(selection.anchorNode)) {
+        throw new Error('标题框焦点发生变化，已停止写入。');
+      }
+    }
+    const live = checkFields(field,editor);
+    if (!emptyField(live.title) || !emptyField(live.body) || live.cover) protectDraft(live);
+    if (field.isContentEditable) {
+      document.execCommand('insertText', false, title);
+    } else {
+      const prototype = field.tagName === 'INPUT' ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+      Object.getOwnPropertyDescriptor(prototype, 'value').set.call(field, title);
+      field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: title }));
+      field.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    await delay(180);
+  }
+  async function writeBody(field,editor) {
+    const checkBlank = () => {
+      const live = checkFields(field,editor);
+      if (!emptyField(live.body) || live.cover) protectDraft(live);
+      if (live.title !== 'matches') throw new Error('标题未能完整写入，请检查标题限制或采集页面。');
+    };
+    checkBlank();
+    mark('fill-body');
+    const doc = editor.ownerDocument;
+    const fragment = doc.createElement('div');
+    for (const line of body.split('\n')) {
+      if (fragment.hasChildNodes()) fragment.append(doc.createElement('br'));
+      fragment.append(doc.createTextNode(line));
+    }
+    editor.focus();
+    await delay(120);
+    checkBlank();
+    if (doc.activeElement !== editor) throw new Error('正文区焦点发生变化，已停止写入。');
+    // Insert into an empty paragraph, never select and replace a whole draft.
+    doc.getSelection().collapse(editor.querySelector('p:not([contenteditable=false])') || editor, 0);
+    if (!doc.execCommand('insertHTML', false, fragment.innerHTML)) throw new Error('正文未能写入编辑器。');
+    editor.dispatchEvent(new Event('input', { bubbles: true }));
+    await delay(450);
+  }
 
   async function uploadCover() {
     if (coverModes().length || (jpeg && !modernCover())) {
@@ -75,37 +144,59 @@ async function prepare(inspector, { url, title, body, jpeg }) {
     }, '未能定位唯一的单图封面入口，请检查封面模式。');
     if (coverImage()) throw new Error('检测到已有封面，请先处理平台草稿。');
     open.click();
-    const panel = () => unique(find('[role=dialog] [role=tabpanel][id$="-panel-local_main"],.cheetah-modal [role=tabpanel][id$="-panel-local_main"]'));
-    const tab = await until(() => panel() || unique(find('.cheetah-tabs-tab').filter(n => /^(本地图片|本地上传|正文\/本地上传)$/.test(label(n)))),
-      '未找到本地图片选项。');
-    if (!panel()) tab.click();
-    const input = await until(() => {
-      const root = panel();
-      if (!root) return unique([...document.querySelectorAll('.choose-cover-local-upload input[type=file]')]);
-      const uploads = find('.cheetah-upload-select',root).filter(el => /本地上传/.test(label(el)));
-      return unique([...(unique(uploads) || root).querySelectorAll('input[type=file]')]);
-    }, '未找到封面上传框。');
-    const modal = input.closest('.cheetah-modal,[role=dialog]');
-    if (!modal || !visible(modal)) throw new Error('封面弹窗无法识别。');
-    const images = () => panel() ? find('[class*="-imgItem"] img',panel()) : [];
-    const prior = new Set(images().map(n => n.src));
+    const modal = await until(() => unique(dialogs()),'未找到唯一的封面弹窗。');
+    const panel = () => unique(find('[role=tabpanel][id$="-panel-local_main"]',modal));
+    const uploadInput = () => {
+      if (!visible(modal) || dialogs().length !== 1) return null;
+      const scope = panel() || modal;
+      const uploads = find('.cheetah-upload-select,.choose-cover-local-upload',scope);
+      const local = uploads.filter(el => /本地上传|本地图片/.test(label(el)));
+      const area = !uploads.length && scope !== modal ? scope : unique(local.length ? local : uploads);
+      if (!area) return null;
+      return unique([...area.querySelectorAll('input[type=file]:not(:disabled)')]);
+    };
+    const tab = await until(() => uploadInput() || unique(find('.cheetah-tabs-tab',modal)
+      .filter(n => /^(本地图片|本地上传|正文\/本地上传)$/.test(label(n)))), '未找到本地图片选项。');
+    if (!tab.matches('input')) tab.click();
+    const input = await until(uploadInput,'未找到唯一的封面上传框。');
+    const modern = !!panel() || !!input.closest('.cheetah-upload-select');
+    const images = () => find('[class*="-imgItem"] img',panel() || modal);
+    const preview = () => find('[class*="-coverItem"] img',panel() || modal);
+    const prior = new Set([...images(),...preview()].map(n => n.src));
+    const fresh = n => n.src && !prior.has(n.src) && n.complete && n.naturalWidth;
     const data = new DataTransfer();
     data.items.add(new File([Uint8Array.from(atob(jpeg), c => c.charCodeAt(0))], 'cover.jpg', { type: 'image/jpeg' }));
     mark('upload-cover');
     input.files = data.files;
+    input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
     input.dispatchEvent(new Event('change', { bubbles: true }));
-    await delay(1000);
-    if (panel()) {
-      const fresh = await until(() => unique(images().filter(n => n.src && !prior.has(n.src) && n.complete && n.naturalWidth)),
-        '无法确认新上传的封面，请检查图片。',20000);
-      const item = fresh.closest('[class*="-imgItem"]');
-      if (!fresh.closest('[class*="-selectedItem"]')) (item.querySelector('[class*="-hotArea"]') || fresh).click();
-      await until(() => panel() && find('[class*="-coverItem"] img',panel()).some(n => n.complete && n.naturalWidth),
-        '未能确认本次封面裁剪预览。');
+    const uploaded = () => unique(images().filter(fresh));
+    const selectedImage = () => uploaded()?.closest('[class*="-selectedItem"]') &&
+      preview().length === 1 && preview().every(fresh);
+    if (modern) {
+      const image = await until(uploaded,'无法确认新上传的封面，请检查图片。',20000);
+      const item = image.closest('[class*="-imgItem"]');
+      if (!image.closest('[class*="-selectedItem"]')) (item.querySelector('[class*="-hotArea"]') || image).click();
+      mark('check-cover-preview');
+      await until(selectedImage, '未能确认本次封面裁剪预览。');
     }
-    const save = await until(() => !find('.cheetah-spin-spinning',modal).length &&
-      unique(find('button.cheetah-btn-primary', modal).filter(n => enabled(n) && /^(确定|确认|完成)$/.test(label(n)))),
-      '封面未上传成功，请检查图片或网络。', 20000);
+    // Counted controls such as “确定 (1)” are safe only inside this upload
+    // dialog and after the newly selected single image has finished cropping.
+    mark('check-cover-confirm');
+    let readySince = 0;
+    const save = await until(() => {
+      const buttons = find('button.cheetah-btn-primary',modal).filter(n => coverConfirmation(n));
+      const button = unique(buttons);
+      if (!button || !enabled(button) || !['plain','single'].includes(coverConfirmation(button)) ||
+          dialogs().length !== 1 || find('.cheetah-spin-spinning,.cheetah-upload-list-item-error',modal).length ||
+          (modern && !selectedImage())) {
+        readySince = 0;
+        return false;
+      }
+      readySince ||= Date.now();
+      return Date.now() - readySince >= 950 && button;
+    }, '未找到可用的单图确认按钮，请检查封面数量、尺寸或裁剪状态。', 20000);
+    mark('confirm-cover');
     save.click();
     await until(() => !visible(modal) && coverOK(), '请检查封面尺寸或平台裁剪要求。');
   }
@@ -118,62 +209,44 @@ async function prepare(inspector, { url, title, body, jpeg }) {
     if (!controls || dialogs().length) throw new Error('编辑器需要处理弹窗，请在此环境检查平台。');
     const { field, editor } = controls;
     mark('check-existing-draft');
-    if (readTitle(field) || normalize(editor.innerText) || hasMedia(editor) || hasMedia(field)) {
-      mark('existing-draft');
-      throw new Error('平台恢复了已有稿件，请先处理该草稿。');
+    draft = inspectDraft(field,editor);
+    const restored = s => s.title === 'matches' && s.body === 'matches' && !s.cover;
+    const empty = s => emptyField(s.title) && emptyField(s.body) && !s.cover;
+    // Some versions show a plain text prompt which only disappears on
+    // focus. If unmarked text remains, treat it as a real draft.
+    for (const [name,node] of [['title',field],['body',editor]]) {
+      if (draft[name] !== 'text' || !node.isContentEditable || !inspector.promptLike(node)) continue;
+      mark('check-' + name + '-prompt');
+      node.focus();
+      await delay(180);
+      draft = checkFields(field,editor);
     }
+    if (!empty(draft) && !restored(draft)) protectDraft(draft);
     if (field.maxLength > 0 && title.length > field.maxLength) throw new Error('标题超出平台长度限制。');
     if (!jpeg && modernCover() && !mode()) {
       mark('cover-required');
-      throw new Error('此页面需要封面，请取消此条并补充封面后重新分配。');
+      throw new Error('此账号需要封面，请取消此条后重新分配，并在「必填信息」选择共用封面或独立封面。');
     }
-
-    mark('fill-title');
-    field.focus();
-    if (field.isContentEditable) {
-      // Lexical consumes the browser editing event and reconciles its own DOM.
-      // Replacing innerHTML would bypass its state and lose the title on blur.
-      // Wait for the editor to reconcile the caret on selectionchange.
-      // Writing in the focus task can be discarded on the next render.
-      const selection = document.getSelection();
-      selection.collapse(field.querySelector('p') || field, 0);
-      await delay(100);
-      check();
-      if (document.activeElement !== field || getEditor()?.field !== field || readTitle(field) || hasMedia(field) ||
-          !selection.isCollapsed || !field.contains(selection.anchorNode)) throw new Error('标题框焦点或内容发生变化，已停止写入。');
-      document.execCommand('insertText', false, title);
+    await delay(300);
+    const stable = checkFields(field,editor);
+    if (restored(draft) && restored(stable)) {
+      mark('reuse-reviewed-text');
     } else {
-      const prototype = field.tagName === 'INPUT' ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
-      Object.getOwnPropertyDescriptor(prototype, 'value').set.call(field, title);
-      field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: title }));
-      field.dispatchEvent(new Event('change', { bubbles: true }));
+      if (!empty(draft) || !empty(stable)) protectDraft(empty(stable) ? draft : stable);
+      await writeTitle(field,editor);
+      await writeBody(field,editor);
     }
-    await delay(180);
-    check();
-    if (readTitle(field) !== normalize(title)) throw new Error('标题未能完整写入，请检查标题限制或采集页面。');
-    if (getEditor()?.editor !== editor || normalize(editor.innerText) || hasMedia(editor)) {
-      throw new Error('正文编辑区发生变化或存在草稿，已停止写入。');
+    function validateText() {
+      check();
+      const live = getEditor();
+      if (!live || live.editor !== editor || live.field !== field || fieldState(field,title) !== 'matches' ||
+          fieldState(editor,body) !== 'matches') throw new Error('编辑器中的标题或正文与核对稿不一致。');
     }
-    mark('fill-body');
-    const doc = editor.ownerDocument;
-    const fragment = doc.createElement('div');
-    for (const line of body.split('\n')) {
-      if (fragment.hasChildNodes()) fragment.append(doc.createElement('br'));
-      fragment.append(doc.createTextNode(line));
-    }
-    editor.focus();
-    doc.getSelection().selectAllChildren(editor);
-    if (!doc.execCommand('insertHTML', false, fragment.innerHTML)) throw new Error('正文未能写入编辑器。');
-    editor.dispatchEvent(new Event('input', { bubbles: true }));
-    await delay(450);
-    check();
+    validateText();
     mark('check-cover');
     await uploadCover();
     function validate() {
-      check();
-      const live = getEditor();
-      if (!live || live.editor !== editor || live.field !== field || readTitle(live.field) !== normalize(title) || hasMedia(editor) ||
-          normalize(editor.innerText) !== normalize(body)) throw new Error('编辑器中的标题或正文与核对稿不一致。');
+      validateText();
       if (!coverOK()) throw new Error('封面尚未就绪。');
     }
     mark('check-publish');
