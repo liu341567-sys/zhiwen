@@ -16,7 +16,7 @@ function isNewArticle(raw) {
 
 // This function runs only in an isolated world on a new Baijiahao editor.
 // The remote page gets no preload, IPC bridge, filesystem access or credentials.
-async function prepare(inspector, { url, title, body, jpeg }) {
+async function prepare(inspector, { url, title, body, headings = [], jpeg }) {
   const { visible, find, enabled, dialogs, label, coverModes, coverConfirmation, fieldState, emptyField } = inspector;
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   const unique = nodes => nodes.length === 1 ? nodes[0] : null;
@@ -55,10 +55,33 @@ async function prepare(inspector, { url, title, body, jpeg }) {
     n => n.tagName === 'IMG' ? n.complete && n.naturalWidth > 0 : getComputedStyle(n).backgroundImage.includes('url('));
   const coverOK = () => (!coverModes().length || selected(mode())) && (!jpeg || coverImage());
 
+  const levels = new Map(headings.map(h => [h.line,h.level]));
+  const lines = body.split('\n');
+  const clean = text => text.replace(/\u00a0/g,' ').replace(/[\u200b\ufeff]/g,'').trim();
+  function bodyState(editor) {
+    const state = fieldState(editor,body);
+    if (!levels.size || state === 'media' || emptyField(state)) return state;
+    // innerText introduces extra line breaks around block elements in
+    // Chromium. Compare every block and its actual tag instead.
+    const blocks = [...editor.childNodes].filter(n => n.nodeType !== 3 || clean(n.textContent));
+    const padding = n => n?.matches?.('p,div,br') && !clean(n.textContent);
+    let start = 0, end = blocks.length;
+    while (start < end && padding(blocks[start])) start++;
+    while (end > start && padding(blocks[end-1])) end--;
+    if (end - start !== lines.length) return 'text';
+    for (let i = 0; i < lines.length; i++) {
+      const block = blocks[i+start], level = levels.get(i);
+      if (!block.matches?.(level ? 'h' + level : 'p,div') ||
+          block.querySelector('h1,h2,h3,h4,h5,h6,p,div,script,style,template') ||
+          clean(block.textContent) !== clean(lines[i])) return 'text';
+    }
+    return 'matches';
+  }
+
   // A page can restore an old article asynchronously, including when an
   // editor first receives focus. Observe without clearing or saving it.
   function inspectDraft(field,editor) {
-    return { title:fieldState(field,title), body:fieldState(editor,body), cover:coverImage() };
+    return { title:fieldState(field,title), body:bodyState(editor), cover:coverImage() };
   }
   function checkFields(field,editor) {
     check();
@@ -112,9 +135,15 @@ async function prepare(inspector, { url, title, body, jpeg }) {
     mark('fill-body');
     const doc = editor.ownerDocument;
     const fragment = doc.createElement('div');
-    for (const line of body.split('\n')) {
-      if (fragment.hasChildNodes()) fragment.append(doc.createElement('br'));
-      fragment.append(doc.createTextNode(line));
+    for (const [i,line] of lines.entries()) {
+      if (levels.size) {
+        const block = doc.createElement(levels.has(i) ? 'h' + levels.get(i) : 'p');
+        block.append(line ? doc.createTextNode(line) : doc.createElement('br'));
+        fragment.append(block);
+      } else {
+        if (fragment.hasChildNodes()) fragment.append(doc.createElement('br'));
+        fragment.append(doc.createTextNode(line));
+      }
     }
     editor.focus();
     await delay(120);
@@ -241,8 +270,14 @@ async function prepare(inspector, { url, title, body, jpeg }) {
     function validateText() {
       check();
       const live = getEditor();
-      if (!live || live.editor !== editor || live.field !== field || fieldState(field,title) !== 'matches' ||
-          fieldState(editor,body) !== 'matches') throw new Error('编辑器中的标题或正文与核对稿不一致。');
+      if (!live || live.editor !== editor || live.field !== field || fieldState(field,title) !== 'matches') {
+        throw new Error('编辑器中的标题或正文与核对稿不一致。');
+      }
+      if (bodyState(editor) !== 'matches') {
+        if (!levels.size) throw new Error('编辑器中的正文与核对稿不一致。');
+        mark('check-headings');
+        throw new Error('百家号编辑器中的正文或 H 标题层级与核对稿不一致，已停止发布。请检查平台支持的标题格式。');
+      }
     }
     validateText();
     mark('check-cover');
@@ -386,7 +421,7 @@ async function attemptEditor(session, task, { cover, signal, beforeSubmit }, alt
     const url = wc.getURL();
     if (!isNewArticle(url)) throw new Error('未进入新建文章页，请在对应环境检查登录或验证状态。');
     phase = 'prepare';
-    const data = { url, title: task.title, body: task.body, jpeg: cover?.toString('base64') };
+    const data = { url, title: task.title, body: task.body, headings:task.headings, jpeg: cover?.toString('base64') };
     const ready = await bounded(run('(' + prepare + ')(' + inspectorCode + ',' + JSON.stringify(data) + ')'), 95000);
     if (ready?.occupied && !alternate && wc.getURL() === url && !wc.isLoadingMainFrame()) return reopen;
     if (ready?.occupied && alternate) throw new Error('两个新建入口都恢复了稿件。' + ready.error);

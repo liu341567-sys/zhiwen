@@ -9,6 +9,7 @@ const path = require('node:path');
 const { _electron } = require('playwright-core');
 const { partitionFor, ProfileStore } = require('../src/profile-store');
 const { EDITOR_URL } = require('../src/publishing/plan');
+const { wordFile } = require('./word-fixture.cjs');
 
 const root = path.resolve(__dirname, '..');
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'qiye-studio-'));
@@ -110,7 +111,8 @@ const modern = `<!doctype html><meta charset="utf-8">
     }
     async function post() {
       const body = document.querySelector('iframe').contentDocument.body.innerText;
-      const data = {title:window.lexicalTitle(),body,cookie:document.cookie,bridge:typeof window.browserAPI,cover:!!document.querySelector('.demo-coverImg')};
+      const blocks = Array.from(document.querySelector('iframe').contentDocument.body.children,n=>[n.tagName,n.textContent]);
+      const data = {title:window.lexicalTitle(),body,blocks,cookie:document.cookie,bridge:typeof window.browserAPI,cover:!!document.querySelector('.demo-coverImg')};
       await fetch('/pcui/article/publish?callback=bjhpublish',{method:'POST',body:JSON.stringify(data)});
       document.body.insertAdjacentHTML('beforeend','<div role="alert">发布成功</div>');
     }
@@ -140,7 +142,11 @@ async function run() {
           if (request.url !== url && !alternate) return new Response('<title>环境</title>');
           globalThis.entries.push([i,alternate]);
           const scenario = globalThis.scenarios[i] === 'recoverable' ? (alternate ? 'modern' : 'draft') : globalThis.scenarios[i];
-          let content = scenario === 'modern' ? modern : html;
+          let content = ['modern','flatten'].includes(scenario) ? modern : html;
+          if (scenario === 'flatten') content = content.replace("body.addEventListener('focus'", `body.addEventListener('input',()=>{
+            const h=body.querySelector('h1');
+            if (h) { const p=body.ownerDocument.createElement('p'); p.textContent=h.textContent; h.replaceWith(p); }
+          }); body.addEventListener('focus'`);
           if (scenario === 'draft') {
             content = content.replace('</textarea>', '他人草稿</textarea>').replace('<script>', '<script>document.addEventListener("input",wrong);');
           }
@@ -386,6 +392,56 @@ async function run() {
     assert.deepEqual(await app.evaluate(()=>globalThis.entries),[[0,false],[0,true],[0,false],[0,true]]);
     assert.deepEqual((await posts()).slice(6).map(p=>[p.title,p.body,p.cover,p.cookie]),
       ['补图甲','补图乙'].map(title=>[title,'原任务正文',true,'fixture=account0']));
+    await page.locator('[data-do=mode][data-id=library]').click();
+    await button('import').waitFor();
+    if (await button('clear').count()) await press('clear');
+    await app.evaluate(()=>{globalThis.scenarios=['modern'];});
+    const docx = path.join(directory,'文章.docx');
+    fs.writeFileSync(docx,await wordFile());
+    await selectFile('import',docx);
+    await page.locator('#qs-list').getByText('分级标题示例',{exact:true}).waitFor();
+    const [word] = await studio('list');
+    assert.equal(word.headingCount,6);
+    await page.locator('[data-do=edit][data-id="'+word.id+'"]').click();
+    await press('preview-body');
+    assert.equal(await page.locator('#qs-preview h6').innerText(),'第六层');
+    await press('preview-body');
+    await page.locator('#qs-body').evaluate(el=>el.setSelectionRange(el.value.indexOf('第二节'),el.value.indexOf('第二节')));
+    await page.locator('[data-do=heading][data-id="4"]').click();
+    await press('save');
+    await page.locator('#qs-dialog').waitFor({state:'hidden'});
+    assert.deepEqual((await studio('read',word.id)).headings.map(h=>h.level),[1,4,3,4,5,6]);
+    await page.locator('[data-pick="'+word.id+'"]').check();
+    await press('accounts');
+    await page.locator('[data-pick="'+accounts[0].id+'"]').check();
+    await press('information');
+    await selectFile('cover-default',path.join(root,'src/assets/qiye.png'));
+    await page.locator('#qs-head img.qs-cover-view').waitFor();
+    await page.locator('[data-do=tune][data-id="'+word.id+'"]').click();
+    await page.locator('#qs-body').evaluate(el=>el.setSelectionRange(el.value.indexOf('第二节'),el.value.indexOf('第二节')));
+    await page.locator('[data-do=heading][data-id="2"]').click();
+    await press('save');
+    await press('review');
+    await press('inspect');
+    assert.equal(await page.locator('#qs-dialog .qs-body h2').innerText(),'第二节');
+    await press('dismiss');
+    await press('confirm');
+    await waitForCounts(1,0,0);
+    const [published] = (await posts()).slice(8);
+    assert.equal(published.title,'分级标题示例');
+    assert.deepEqual(published.blocks,[['H1','第一章'],['P','正文 <标签> & 符号'],['H2','第二节'],['P',''],
+      ['H3','第三层'],['H4','第四层'],['H5','第五层'],['H6','第六层'],['P','最后一段。']]);
+    const original = await studio('read',word.id);
+    assert.equal(original.headings[1].level,4);
+    await app.evaluate(()=>{globalThis.scenarios=['flatten'];});
+    const changed = await studio('preview',{articles:[{id:word.id,revision:original.revision,edit:{title:'平台移除层级'}}],
+      accounts:[accounts[0].id],mode:'round',fallbackCover:await studio('cover',new Uint8Array(fs.readFileSync(path.join(root,'src/assets/qiye.png'))))});
+    await studio('confirm',changed.id);
+    await waitForCounts(0,1,0);
+    const [stopped] = (await studio('jobs',{batch:changed.id})).rows;
+    assert.match(stopped.note,/标题层级/);
+    assert.equal((await studio('report',stopped.id)).actions.at(-1).step,'check-headings');
+    assert.equal((await posts()).length,9);
     assert.deepEqual(errors,[]);
     console.log('Studio: batch publishing, session isolation, ambiguous receipts, draft recovery and paused cover repair passed.');
   } catch (err) {

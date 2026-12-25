@@ -96,7 +96,33 @@
   & .qs-field { display: grid; gap: 6px; align-content: start; color: var(--secondary); font-size: 14px; }
   & .qs-full { grid-column: 1/-1; }
   & .qs-cover-view { height: 50px; max-width: 110px; border-radius: 6px; object-fit: contain; }
-  & .qs-body { white-space: pre-wrap; user-select: text; line-height: 1.8; }
+  & .qs-writing { color: var(--text); gap: 0; }
+  & #qs-format:not([hidden]) {
+    display: flex; align-items: center; gap: 4px; padding: 6px 8px; flex-wrap: wrap;
+    border: 1px solid var(--line-strong); border-bottom: 0; background: var(--surface-raised);
+    border-radius: var(--radius-control) var(--radius-control) 0 0;
+  }
+  & #qs-format .qs-level {
+    font-size: var(--font-small); font-weight: 550; color: var(--secondary); line-height: 1;
+    background: transparent; border: none; border-radius: 6px; min-height: 29px; padding: 5px 10px;
+  }
+  & #qs-format .qs-level:hover { background: var(--surface-hover); color: var(--brand); }
+  & #qs-format .qs-level[aria-pressed=true] { color: var(--brand); background: var(--brand-light); }
+  & .qs-writing textarea { border-radius: 0 0 var(--radius-control) var(--radius-control); line-height: 1.7; }
+  & #qs-format-help { padding-top: 6px; }
+  & #qs-preview {
+    height: 270px; overflow: auto; padding: 14px 18px; border: 1px solid var(--line);
+    border-radius: var(--radius-control); background: var(--surface);
+  }
+  & .qs-body { white-space: pre-wrap; user-select: text; font-size: 15px; line-height: 1.8; }
+  & .qs-body :is(h1,h2,h3,h4,h5,h6) { margin: 1.1em 0 .4em; font-weight: 650; line-height: 1.45; color: var(--text); }
+  & .qs-body > :first-child { margin-top: 0; }
+  & .qs-body h1 { font-size: 1.68em; }
+  & .qs-body h2 { font-size: 1.45em; }
+  & .qs-body h3 { font-size: 1.28em; }
+  & .qs-body h4 { font-size: 1.16em; }
+  & .qs-body h5 { font-size: 1.07em; }
+  & .qs-body h6 { font-size: 1em; color: var(--secondary); }
   & #qs-dialog { width: min(720px,90vw); max-height: 86dvh; border-radius: var(--radius-panel); border: 1px solid var(--line); box-shadow: var(--floating-shadow); background: var(--surface); color: var(--text); padding: 0; }
   & #qs-dialog[open] { display: flex; flex-direction: column; }
   & #qs-dialog::backdrop { background: var(--backdrop); }

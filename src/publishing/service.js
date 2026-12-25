@@ -15,7 +15,8 @@ class Publisher {
     this.ticket = { id, input, ...plan };
     return { id, tasks: plan.tasks.map(({ mediaId, profileId, profileName, duplicate }) => {
       const draft = plan.drafts.get(mediaId);
-      return { mediaId, profileId, profileName, duplicate, title: draft.title, cover: !!draft.cover, size: draft.body.length };
+      return { mediaId, profileId, profileName, duplicate, title: draft.title, cover: !!draft.cover,
+        size: draft.body.length, headingCount:draft.headings.length };
     }) };
   }
 

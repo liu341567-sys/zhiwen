@@ -17,11 +17,25 @@ function text(value, max, label, required = false) {
   return clean;
 }
 
+function validateHeadings(body, headings = []) {
+  if (!Array.isArray(headings) || headings.length > 10000) throw new Error('标题层级格式错误或标题超过 10,000 个。');
+  if (!headings.length) return [];
+  const lines = body.split('\n');
+  let last = -1;
+  return Array.from(headings,h => {
+    if (!Number.isInteger(h?.line) || h.line <= last || !lines[h.line]?.trim() ||
+        !Number.isInteger(h.level) || h.level < 1 || h.level > 6) throw new Error('请检查正文标题的位置和 H1–H6 层级。');
+    last = h.line;
+    return {line:h.line,level:h.level};
+  });
+}
+
 function content(input) {
   const title = text(input.title, 500, '标题', true);
   if (title.includes('\n')) throw new Error('标题需为单行文字');
+  const body = text(input.body, 150000, '正文');
   return {
-    title, body: text(input.body, 150000, '正文'), topics: normalizeTopics(input.topics),
+    title, body, headings:validateHeadings(body,input.headings), topics: normalizeTopics(input.topics),
     cover: input.cover ? text(input.cover, 64, '封面编号') : ''
   };
 }
@@ -65,7 +79,7 @@ function makePlan(input, read, profiles, hasCover) {
       if (tags.length) draft.body += '\n\n' + tags.join(' ');
     }
     if (draft.body.length > BODY_LIMIT) throw new Error('《' + draft.title + '》正文含话题需在 40,000 个字符内。');
-    size += draft.body.length;
+    size += draft.body.length + draft.headings.length * 24;
     if (size > 32000000) throw new Error('本批正文总长度超过 3,200 万字符，请分批处理。');
     const fingerprint = digest(JSON.stringify([draft.title, draft.body]));
     drafts.set(item.id, { ...draft, id: item.id, revision: original.revision, fingerprint });

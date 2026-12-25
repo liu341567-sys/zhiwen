@@ -6,7 +6,8 @@
   const BODY_LIMIT = 40000;
   const topicKeys = /^(?:topics?|tags?|keywords?|话题|标签|关键词)$/i;
   const titleKeys = /^(?:title|标题)$/i;
-  const heading = /^(?:#{1,6}\s+|(?:标题|title)\s*[:：]\s*)(.+)$/i;
+  const heading = /^(?:#\s+|(?:标题|title)\s*[:：]\s*)(.+)$/i;
+  const marker = /^ {0,3}(#{1,6})[ \t]+(\S.*)$/;
   const stopWords = new Set('我们 你们 他们 可以 如何 什么 进行 提供 通过 使用 一个 一种 这个 这些 其中 目前 主要 以及 相关 介绍 关于 方法 分享 内容 文章 正文 title article topic guide this that with from'.split(' '));
   const words = new Intl.Segmenter('zh', { granularity: 'word' });
 
@@ -54,7 +55,50 @@
       .sort((a, b) => b.points - a.points).slice(0, 3).map(value => value.segment);
   }
 
-  function analyzeArticle(source, { filename = '', title: titleOverride } = {}) {
+  // Keep the published text separate from the line-level formatting. No
+  // imported markup is ever interpreted as HTML, even in the local preview.
+  function mapLines(source,convert) {
+    let fence = '';
+    return source.split('\n').map((line,index) => {
+      const code = line.match(/^ {0,3}(`{3,}|~{3,})/);
+      if (code && !fence) { fence = code[1]; return line; }
+      if (fence) {
+        if (code?.[1].startsWith(fence) && line.trim() === code[1]) fence = '';
+        return line;
+      }
+      return convert(line,index);
+    }).join('\n');
+  }
+
+  function parseBody(source) {
+    const headings = [];
+    const body = mapLines(source.replace(/\r\n?/g,'\n').trim(),(line,index) => {
+      if (/^ {0,3}\\+(?=#{1,6}[ \t]+\S)/.test(line)) return line.replace('\\','');
+      const match = line.match(marker);
+      if (!match) return line;
+      headings.push({line:index,level:match[1].length});
+      return match[2].trimEnd();
+    });
+    return {body,headings};
+  }
+
+  function bodySource({body,headings = []}) {
+    const levels = new Map(headings.map(h => [h.line,h.level]));
+    return mapLines(body,(line,i) => {
+      if (levels.has(i)) return '#'.repeat(levels.get(i)) + ' ' + line;
+      return line.replace(/^( {0,3})(?=\\*#{1,6}[ \t]+\S)/,'$1\\');
+    });
+  }
+
+  function articleTopics(title,content,topics = []) {
+    if (!topics.length) {
+      topics = [...content.matchAll(/(?:^|\s)#([^#\s，。！？、；]{2,30})(?:#|(?=\s|$))/gu)].map(match => match[1]);
+    }
+    const explicit = normalizeTopics(topics);
+    return explicit.length ? explicit : suggestTopics(title,content);
+  }
+
+  function analyzeArticle(source, { filename = '', title: titleOverride, keepHeadings = false } = {}) {
     const lines = String(source || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trim().split('\n');
     let title = '';
     let topics = [];
@@ -79,7 +123,7 @@
     }
     const first = lines[0]?.trim() || '';
     const recognized = first.match(heading);
-    if (recognized && (!title || clean(recognized[1]) === title)) {
+    if (recognized && !titleOverride && !(keepHeadings && first.startsWith('#')) && (!title || clean(recognized[1]) === title)) {
       title ||= clean(recognized[1]);
       lines.shift();
     } else if (!title && !titleOverride && first && first.length <= TITLE_LIMIT && lines[1]?.trim() === '' &&
@@ -99,14 +143,11 @@
       title = filename.replace(/\.(?:md|markdown|txt)$/i, '') || firstSentence.slice(0, TITLE_LIMIT);
     }
     if (titleOverride !== undefined) title = titleOverride;
-    if (!topics.length) {
-      topics = [...content.matchAll(/(?:^|\s)#([^#\s，。！？、；]{2,30})(?:#|(?=\s|$))/gu)].map(match => match[1]);
-    }
-    const explicit = normalizeTopics(topics);
-    return { title, body: content, topics: explicit.length ? explicit : suggestTopics(title, content) };
+    const {body,headings} = parseBody(content);
+    return { title, body, ...(headings.length ? {headings} : {}), topics: articleTopics(title,body,topics) };
   }
 
-  const api = { analyzeArticle, normalizeTopics, TITLE_LIMIT, BODY_LIMIT };
+  const api = { analyzeArticle, normalizeTopics, articleTopics, parseBody, bodySource, TITLE_LIMIT, BODY_LIMIT };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else window.articleMetadata = api;
 })();

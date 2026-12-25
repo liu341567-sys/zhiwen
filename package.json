@@ -1,7 +1,7 @@
 {
   "name": "qiye-browser",
   "productName": "栖页",
-  "version": "0.3.42",
+  "version": "0.3.43",
   "description": "持久化独立账号环境的桌面浏览器。",
   "main": "src/main.js",
   "license": "UNLICENSED",
@@ -16,7 +16,7 @@
     "test:integration": "node tests/isolation.cjs && node tests/login-compatibility.cjs",
     "test:ui": "node tests/ui-layout.cjs && node tests/sidebar-stability.cjs && node tests/navigation.cjs && npm run test:studio",
     "test:studio": "node tests/studio.cjs && node tests/page-collector.cjs",
-    "check": "node --check src/main.js && node --check src/ui-preferences.js && node --check src/renderer/navigation.js && node --check src/preload.js && node --check src/toast-preload.js && node --check src/renderer/toast.js && node --check src/remote-preload.js && node --check src/platform-for-page.js && node --check src/profile-store.js && node --check src/cookie-vault.js && node --check src/browser-identity.js && node --check src/login-diagnostics.js && node --check src/renderer/app.js && node --check src/internal-tabs.js && node --check src/article-metadata.js && node --check src/renderer/studio.js && node --check src/publishing/plan.js && node --check src/publishing/store.js && node --check src/publishing/service.js && node --check src/publishing/ipc.js && node --check src/publishing/baijiahao.js && node --check src/publishing/editor.js && node --check src/publishing/page-scripts.js && node --check src/publishing/recorder.js && node --check src/publishing/collector-window.js && node --check scripts/export-collector.cjs && node --check tests/page-collector.cjs",
+    "check": "node --check src/main.js && node --check src/ui-preferences.js && node --check src/renderer/navigation.js && node --check src/preload.js && node --check src/toast-preload.js && node --check src/renderer/toast.js && node --check src/remote-preload.js && node --check src/platform-for-page.js && node --check src/profile-store.js && node --check src/cookie-vault.js && node --check src/browser-identity.js && node --check src/login-diagnostics.js && node --check src/renderer/app.js && node --check src/internal-tabs.js && node --check src/article-metadata.js && node --check src/renderer/studio.js && node --check src/publishing/word.js && node --check src/publishing/plan.js && node --check src/publishing/store.js && node --check src/publishing/service.js && node --check src/publishing/ipc.js && node --check src/publishing/baijiahao.js && node --check src/publishing/editor.js && node --check src/publishing/page-scripts.js && node --check src/publishing/recorder.js && node --check src/publishing/collector-window.js && node --check scripts/export-collector.cjs && node --check tests/page-collector.cjs",
     "dist:win": "electron-builder --win nsis --x64",
     "dist:win:zip": "electron-builder --win zip --x64",
     "pack:win": "electron-builder --win --x64 --dir",
@@ -27,7 +27,8 @@
     "electron": "44.6.0",
     "electron-builder": "26.15.3",
     "lexical": "0.30.0",
-    "playwright-core": "1.63.0"
+    "playwright-core": "1.63.0",
+    "yazl": "3.3.1"
   },
   "build": {
     "appId": "com.qiye.browser",
@@ -66,5 +67,9 @@
       "installerIcon": "src/assets/qiye.ico",
       "uninstallerIcon": "src/assets/qiye.ico"
     }
+  },
+  "dependencies": {
+    "saxes": "6.0.0",
+    "yauzl": "3.4.0"
   }
 }

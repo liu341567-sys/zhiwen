@@ -13,7 +13,7 @@ const needsCover = `(j.state='blocked' AND d.cover='' AND c.job IS NULL AND r.jo
 const attachments = { photos: /\.(png|jpe?g|webp|gif|avif|bmp)$/i, video: /\.(mp4|mov|webm|mkv|avi|m4v|flv)$/i };
 function parse(row) {
   if (!row) throw new Error('素材不存在，请刷新列表。');
-  return { ...row, topics: JSON.parse(row.topics), files: JSON.parse(row.files) };
+  return { ...row, topics: JSON.parse(row.topics), files: JSON.parse(row.files), headings:JSON.parse(row.headings || '[]') };
 }
 
 class Studio {
@@ -33,6 +33,13 @@ class Studio {
       CREATE TABLE IF NOT EXISTS drafts(
         batch TEXT REFERENCES batches, mediaId TEXT NOT NULL, title TEXT NOT NULL,
         body TEXT NOT NULL, cover TEXT NOT NULL, PRIMARY KEY(batch, mediaId)
+      );
+      CREATE TABLE IF NOT EXISTS media_headings(
+        mediaId TEXT PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE, headings TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS draft_headings(
+        batch TEXT NOT NULL, mediaId TEXT NOT NULL, headings TEXT NOT NULL, PRIMARY KEY(batch,mediaId),
+        FOREIGN KEY(batch,mediaId) REFERENCES drafts(batch,mediaId) ON DELETE CASCADE
       );
       CREATE TABLE IF NOT EXISTS jobs(
         id INTEGER PRIMARY KEY, batch TEXT REFERENCES batches, mediaId TEXT NOT NULL,
@@ -82,22 +89,27 @@ class Studio {
   }
   list() {
     return this.db.prepare(`SELECT id,kind,revision,title,topics,folder,cover,updated,
-      length(body) AS characters,json_array_length(files) AS fileCount
+      length(body) AS characters,json_array_length(files) AS fileCount,
+      COALESCE((SELECT json_array_length(headings) FROM media_headings WHERE mediaId=media.id),0) AS headingCount
       FROM media ORDER BY updated DESC,rowid DESC`).all().map(x => ({ ...x, topics: JSON.parse(x.topics) }));
   }
-  read(id) { return parse(this.db.prepare('SELECT * FROM media WHERE id=?').get(id)); }
+  read(id) {
+    return parse(this.db.prepare('SELECT m.*,h.headings FROM media m LEFT JOIN media_headings h ON h.mediaId=m.id WHERE m.id=?').get(id));
+  }
   save(rows) {
     if (!Array.isArray(rows) || !rows.length || rows.length > 2000) throw new Error('每次可添加 1–2,000 条素材。');
     const write = this.db.prepare(`INSERT INTO media VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
       revision=excluded.revision,title=excluded.title,body=excluded.body,topics=excluded.topics,
       folder=excluded.folder,cover=excluded.cover,updated=excluded.updated`);
+    const setHeadings = this.db.prepare('INSERT OR REPLACE INTO media_headings VALUES(?,?)');
+    const clearHeadings = this.db.prepare('DELETE FROM media_headings WHERE mediaId=?');
     const time = Date.now();
     return this.transaction(() => [...rows].reverse().map(x => {
       const prior = x.id ? this.read(x.id) : null;
       if (prior && (x.revision !== prior.revision || prior.kind !== x.kind)) throw new Error('素材已更新，请重新打开。');
       const { kind } = x;
       if (!['article', 'photos', 'video'].includes(kind)) throw new Error('未知素材类型。');
-      const { title, body, topics, cover } = content(x);
+      const { title, body, topics, cover, headings } = content(x);
       if (cover && !this.hasCover(cover)) throw new Error('封面已失效，请重新添加。');
       const files = prior?.files || (kind === 'article' ? [] : x.files);
       if (kind === 'article' && !body) throw new Error('《' + title + '》缺少正文，请检查文件。');
@@ -108,6 +120,8 @@ class Studio {
       const id = prior?.id || randomUUID();
       write.run(id, kind, (prior?.revision || 0) + 1, title, body, JSON.stringify(topics),
         text(x.folder || '未分组', 50, '分组', true), JSON.stringify(files), cover, time);
+      if (kind === 'article' && headings.length) setHeadings.run(id,JSON.stringify(headings));
+      else if (prior?.headings.length) clearHeadings.run(id);
       return id;
     }).reverse());
   }
@@ -138,20 +152,27 @@ class Studio {
     return this.transaction(() => {
       this.db.prepare('INSERT INTO batches(id,created) VALUES(?,?)').run(id, time);
       const addDraft = this.db.prepare('INSERT INTO drafts VALUES(?,?,?,?,?)');
+      const addHeadings = this.db.prepare('INSERT INTO draft_headings VALUES(?,?,?)');
       const addJob = this.db.prepare('INSERT INTO jobs(batch,mediaId,profileId,profileName,fingerprint,updated) VALUES(?,?,?,?,?,?)');
-      for (const d of plan.drafts.values()) addDraft.run(id, d.id, d.title, d.body, d.cover);
+      for (const d of plan.drafts.values()) {
+        addDraft.run(id, d.id, d.title, d.body, d.cover);
+        if (d.headings.length) addHeadings.run(id,d.id,JSON.stringify(d.headings));
+      }
       for (const t of plan.tasks) addJob.run(id,t.mediaId,t.profileId,t.profileName,t.fingerprint,time);
       return id;
     });
   }
   inUse(profileId) { return !!this.db.prepare(`SELECT 1 FROM jobs WHERE profileId=? AND state IN ${active}`).get(profileId); }
   next() {
-    return this.db.prepare(`SELECT j.*, d.title,d.body,COALESCE(c.cover,d.cover) AS cover FROM jobs j JOIN batches b ON b.id=j.batch
+    const row = this.db.prepare(`SELECT j.*, d.title,d.body,h.headings,COALESCE(c.cover,d.cover) AS cover FROM jobs j JOIN batches b ON b.id=j.batch
       JOIN drafts d ON d.batch=j.batch AND d.mediaId=j.mediaId
+      LEFT JOIN draft_headings h ON h.batch=j.batch AND h.mediaId=j.mediaId
       LEFT JOIN job_covers c ON c.job=j.id
       WHERE b.paused=0 AND j.state='queued' AND NOT EXISTS (
         SELECT 1 FROM jobs x WHERE x.profileId=j.profileId AND x.state IN ('blocked','verify','preparing','submitting')
       ) ORDER BY j.id LIMIT 1`).get();
+    if (row) row.headings = JSON.parse(row.headings || '[]');
+    return row;
   }
   transition(id, from, state, note='', receipt='') {
     const r=this.db.prepare('UPDATE jobs SET state=?,note=?,receipt=?,updated=? WHERE id=? AND state=?')

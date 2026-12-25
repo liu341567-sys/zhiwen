@@ -5,6 +5,7 @@ const path = require('node:path');
 const { nativeImage, shell, dialog, app, clipboard } = require('electron');
 const { openCollector, hasCollector, closeCollectors } = require('./collector-window');
 const { Studio } = require('./store');
+const { importWord } = require('./word');
 const { Publisher } = require('./service');
 const { deliverArticle } = require('./baijiahao');
 const { isAccount } = require('./plan');
@@ -42,6 +43,7 @@ function createStudio({ directory, profiles, sessionFor, changed, parent }) {
     },
     accounts: () => profiles().filter(isAccount).map(({ id, name, notes }) => ({ id, name, notes })),
     read: id => store.read(id),
+    word: importWord,
     save: rows => store.save(rows),
     regroup: input => store.regroup(input),
     remove: ids => store.remove(ids),
