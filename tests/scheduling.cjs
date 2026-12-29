@@ -29,6 +29,7 @@ function openField(handle) {
   const input=handle.querySelector('input'), field=input.id.slice(7);
   const isMinute=field==='minute', mode=window.fixture;
   if (input.getAttribute('aria-expanded')==='true') {
+    if (field==='date' && mode==='select-date-open') return wrong();
     input.setAttribute('aria-expanded','false');
     document.getElementById(field+'_list').parentElement.remove();
     return;
@@ -39,6 +40,23 @@ function openField(handle) {
   root.innerHTML='<div role="listbox" id="'+field+'_list" style="height:0;overflow:hidden"></div>'+
     '<div class="rc-virtual-list-holder" style="height:110px;overflow:auto"></div>';
   document.body.append(root);
+  if (field==='date' && mode.startsWith('select-date-')) {
+    const portal=document.createElement('div');
+    portal.id='PRIVATE_PORTAL';
+    document.body.append(portal);
+    portal.append(root);
+    if (mode==='select-date-portal') input.setAttribute('aria-controls',portal.id);
+    if (mode==='select-date-broken') input.setAttribute('aria-controls','PRIVATE_STALE');
+    if (mode==='select-date-enter') {
+      root.classList.add('cheetah-slide-up-appear');
+      root.style.cssText='opacity:0;transform:scaleY(0)';
+    }
+    if (mode==='select-date-foreign') {
+      input.setAttribute('aria-controls','PRIVATE_STALE');
+      document.getElementById('select-hour').setAttribute('aria-controls','date_list');
+      root.onclick=wrong;
+    }
+  }
   if (isMinute) {
     window.opens=(window.opens||0)+1;
     root.firstElementChild.innerHTML='<div role="option" onclick="wrong()">25分</div>';
@@ -154,6 +172,7 @@ async function run() {
           let content=html.replace('CONTROLS',controls).replace('NOTICE',
             variant==='ambiguous'?'发布成功':i || variant==='mismatch'?'定时发布成功':'成功');
           if (variant==='missing') content=content.replace('<span>定时发布</span>','没有定时权限');
+          if (variant==='select-date-open') content=content.replace('.hidden=false"', '.hidden=false;openField(document.querySelector(\'.cheetah-select-selector\'))"');
           if (variant==='reset') content=content.replace('id="select-hour"','id="select-hour" onchange="this.value=0"');
           return new Response(content,{headers:{'Content-Type':'text/html;charset=UTF-8'}});
         });
@@ -285,6 +304,8 @@ async function run() {
     assert.ok(!(await studio('batches')).batches.some(b=>b.id===next.id));
     assert.equal((await posts()).length,7);
     const scenarios=[
+      ['select-date-portal','03:25',1], ['select-date-broken','04:25',1], ['select-date-enter','05:25',1],
+      ['select-date-open','06:25',1], ['select-date-foreign','07:25',1,'菜单与其他控件关联'],
       ['select-delay','10:25',1], ['select-unlinked','12:25',1], ['select-retry','13:25',2], ['select-virtual','14:25',1],
       ['select-disabled','15:25',1,'目标选项已禁用'], ['select-drift','16:25',null,'提交前回读'],
       ['select-ambiguous','17:25',1,'无法确定对应的下拉菜单'], ['select-empty','18:25',3,'选项未加载完成']
@@ -305,11 +326,15 @@ async function run() {
       assert.deepEqual(sent,[]);
       const detail=await studio('report',job.id), last=detail.actions.at(-1);
       assert.equal(detail.phase,'prepare');
-      assert.equal(last.field,variant==='select-drift'?'hour':'minute');
+      assert.equal(last.field,variant.startsWith('select-date-')?'date':variant==='select-drift'?'hour':'minute');
       assert.equal(last.attempt,attempts??undefined);
       assert.ok(last.reason.includes(reason),last.reason);
       assert.ok(!detail.actions.some(a=>a.step==='confirm-schedule'));
-      assert.doesNotMatch(JSON.stringify(detail),/定时选项|测试私密正文|百家号乙|https:|18:25/);
+      assert.doesNotMatch(JSON.stringify(detail),/定时选项|测试私密正文|百家号乙|https:|18:25|PRIVATE_/);
+      if (variant==='select-date-foreign') {
+        assert.deepEqual(last.menu,{relation:'foreign',count:1,expanded:true,options:0});
+        assert.equal(detail.page.scheduleMenus.length,2);
+      }
       if (variant==='select-empty') {
         assert.deepEqual(detail.actions.filter(a=>a.reason).map(a=>a.attempt),[1,2,3]);
         await press('mode','history');
@@ -321,7 +346,7 @@ async function run() {
     }
     assert.ok((await posts()).every(t=>t.url.includes('/pcui/article/publish')&&t.stamp));
     assert.deepEqual(errors,[]);
-    console.log('Native editor scheduling: exact time, delayed and overlapping lists, bounded retries, scoped confirmation, calendar, diagnostics and ambiguous receipts passed.');
+    console.log('Native editor scheduling: date portals, stale links, entrance animations, exact time, delayed and overlapping lists, bounded retries, scoped confirmation, calendar, diagnostics and ambiguous receipts passed.');
   } catch (err) {
     if (page) console.error(errors,await page.locator('#qiye-studio').innerText({timeout:1000}).catch(()=>'')); throw err;
   } finally { await app.close(); }

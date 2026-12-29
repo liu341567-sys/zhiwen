@@ -129,44 +129,77 @@ async function openSchedule(inspector, target, {until,check,mark,delay,unique,no
   // Cheetah renders popup menus outside the dialog. A zero-height ARIA
   // listbox and its visible virtual list are siblings in the same popup.
   const popup = '.cheetah-select-dropdown,.ant-select-dropdown';
+  const menuSelector = popup+',[role=listbox]';
+  const linkAttrs = ['aria-controls','aria-owns','aria-activedescendant'];
+  const linkSelector = linkAttrs.map(attr=>'['+attr+']').join(',');
   function menus() {
-    return find(popup+',[role=listbox]').filter(n=>!n.parentElement.closest(popup+',[role=listbox]') &&
-      !n.matches('[class*="dropdown-hidden"],[class*="-leave"]') && getComputedStyle(n).opacity!=='0');
+    return find(menuSelector).filter(n=>!n.parentElement.closest(menuSelector) &&
+      !n.matches('[class*="dropdown-hidden"],[class*="-leave"]'));
   }
-  function linkedMenus(el,previous) {
+  function references(nodes) {
     const ids = new Set();
-    for (const node of [el,...el.querySelectorAll('[aria-controls],[aria-owns]')]) {
-      for (const attr of ['aria-controls','aria-owns']) {
-        const value = node.getAttribute(attr);
-        if (value?.trim()) value.trim().split(/\s+/).forEach(id=>ids.add(id));
+    for (const node of nodes) {
+      for (const attr of linkAttrs) {
+        for (const id of node.getAttribute(attr)?.match(/\S+/g) || []) ids.add(id);
       }
     }
-    // Never fall back to a different open menu when a relationship exists.
-    const expanded = el.matches('[aria-expanded=true]') || el.querySelector('[aria-expanded=true]');
-    return menus().filter(menu=>{
-      if (!ids.size) return !previous.has(menu);
-      if (previous.has(menu) && !expanded) return false;
-      return ids.has(menu.id) || [...menu.querySelectorAll('[id]')].some(n=>ids.has(n.id));
-    });
+    return ids;
+  }
+  function linked(menu,ids) {
+    if (!ids.size) return false;
+    if (ids.has(menu.id) || [...menu.querySelectorAll('[id]')].some(node=>ids.has(node.id))) return true;
+    // Some builds put the referenced id on the portal containing the dropdown.
+    for (let parent=menu.parentElement;parent && parent!==document.body && !parent.contains(modal);parent=parent.parentElement) {
+      if (ids.has(parent.id)) return true;
+    }
+    return false;
+  }
+  function resolveMenu(el,previous) {
+    const all = menus();
+    const expanded = el.matches('.cheetah-select-open,.ant-select-open,[aria-expanded=true]') ||
+      !!el.querySelector('[aria-expanded=true]');
+    const ids = references([el,...el.querySelectorAll(linkSelector)]);
+    const result = (relation,menu=null) => ({relation,menu,expanded,count:all.length});
+    if (!all.length) return result('absent');
+    const direct = all.filter(n=>linked(n,ids) && (expanded || !previous.has(n)));
+    // A dangling aria-controls reference is common with recreated portals.
+    // Only consider a single newly opened popup, never a surviving sibling.
+    const candidates = direct.length ? direct : all.filter(n=>!previous.has(n));
+    if (candidates.length>1) return result('ambiguous');
+    const menu = candidates[0];
+    if (!menu) return result('unmatched');
+    const others = references([...document.querySelectorAll(linkSelector)].filter(n=>!el.contains(n) &&
+      n.matches('input,[role=combobox],.cheetah-select,.ant-select')));
+    if (linked(menu,others)) return result('foreign');
+    if (!direct.length && ids.size && !(expanded && menu.matches(popup))) return result('unmatched');
+    // In a background window an enter animation can stay at opacity zero.
+    // Require positive layout, explicit ownership and an open control then.
+    const entering = expanded && direct.length && menu.matches('[class*="-enter"],[class*="-appear"]');
+    if (!menu.offsetWidth || !menu.offsetHeight || (!entering && getComputedStyle(menu).opacity==='0')) return result('hidden');
+    return result(direct.length?'linked':ids.size?'recovered':'new',menu);
   }
   function toggle(el) {
     const handle = el.querySelector('.cheetah-select-selector,.ant-select-selector') || el;
     for (const event of ['mousedown','mouseup','click'])
       handle.dispatchEvent(new MouseEvent(event,{bubbles:true,button:0,cancelable:true}));
   }
-  async function choose(kind,el,attempt) {
+  async function choose(kind,el,attempt,info) {
     const native = el.matches('select');
     const previous = new Set(native ? [] : menus());
-    if (!native) toggle(el);
-    let menu, holder, seen = false, ambiguous = false, moves = 0;
+    if (!native && !resolveMenu(el,previous).menu) toggle(el);
+    let menu, holder, seen = false, moves = 0;
+    let fresh, freshSince;
     const read = () => {
       if (controls()[kind]!==el) throw new SelectionError('控件已刷新',true);
       if (unavailable(el)) throw new SelectionError('控件已禁用');
       if (native) return [...el.options];
-      const candidates = linkedMenus(el,previous);
-      ambiguous = candidates.length>1;
-      menu = unique(candidates);
+      const state = resolveMenu(el,previous);
+      menu = state.menu;
+      info.menu = {relation:state.relation,count:state.count,expanded:state.expanded};
+      if (menu!==fresh) { fresh=menu; freshSince=Date.now(); }
       if (!menu || menu.matches('[aria-busy=true]')) return [];
+      // Allow the real list link or another pending popup to appear first.
+      if (state.relation!=='linked' && Date.now()-freshSince<200) return [];
       const options = find('.cheetah-select-item-option,.ant-select-item-option',menu);
       if (options.length) return options;
       return find('[role=option],li',menu).filter(n=>{
@@ -180,6 +213,7 @@ async function openSchedule(inspector, target, {until,check,mark,delay,unique,no
     do {
       guard();
       const options = read();
+      if (info.menu) info.menu.options=options.length;
       seen ||= options.length>0;
       const matching = options.filter(n=>matches(kind,label(n)));
       if (matching.length>1) throw new SelectionError('匹配到多个选项');
@@ -203,12 +237,15 @@ async function openSchedule(inspector, target, {until,check,mark,delay,unique,no
       await delay(100);
     } while (Date.now()-start<3000+moves*100);
     guard();
-    if (ambiguous) throw new SelectionError('无法确定对应的下拉菜单');
+    if (info.menu?.relation==='ambiguous') throw new SelectionError('无法确定对应的下拉菜单');
+    if (info.menu?.relation==='foreign') throw new SelectionError('菜单与其他控件关联');
+    if (info.menu?.relation==='hidden') throw new SelectionError('下拉菜单尚不可见',true);
+    if (info.menu?.relation==='unmatched') throw new SelectionError('菜单已出现，未能确认与当前控件的关联',true);
     const reason = !native && !menu ? '下拉菜单未打开' : !seen ? '选项未加载完成' : '没有匹配的选项';
     // Close only the current field's popup before retrying. Escape could
     // dismiss the entire dialog. The platform submit is outside this loop.
     if (attempt<maxAttempts && menu && controls()[kind]===el && !unavailable(el) &&
-        unique(linkedMenus(el,previous))===menu) {
+        resolveMenu(el,previous).menu===menu) {
       toggle(el);
       await waitFor(()=>!menus().includes(menu),600);
     }
@@ -225,7 +262,8 @@ async function openSchedule(inspector, target, {until,check,mark,delay,unique,no
     for (let attempt=1;attempt<=maxAttempts;attempt++) {
       guard();
       validate();
-      mark('set-schedule',{field:kind,attempt});
+      const info = {field:kind,attempt};
+      mark('set-schedule',info);
       try {
         // Changing the date or hour can temporarily disable the next field.
         const el = await waitFor(()=>{
@@ -237,14 +275,14 @@ async function openSchedule(inspector, target, {until,check,mark,delay,unique,no
         if (correct(kind,el)) return;
         if (kind==='combined' || kind==='time') setNative(el,kind==='combined' ? target : hm);
         else if (kind==='date' && el.matches('input:not([role=combobox])')) await pickDate(el);
-        else await choose(kind,el,attempt);
+        else await choose(kind,el,attempt,info);
         if (!await waitFor(()=>correct(kind,controls()[kind]),2500))
           throw new SelectionError('回读与排期不符',true);
         await delay(230);
         return;
       } catch (error) {
         if (!(error instanceof SelectionError)) throw error;
-        mark('set-schedule',{field:kind,attempt,reason:error.message});
+        mark('set-schedule',{...info,reason:error.message});
         if (!error.retry || attempt===maxAttempts)
           throw new Error('百家号定时'+fields[kind]+'选择失败（'+error.message+'），未提交。');
         await delay(250);
