@@ -17,27 +17,27 @@ window.createCoverTools = ({root,esc,btn,attr,link,sub,thumb,row,request,guarded
     const used=new Set(allocated.map(x=>x.slot).filter(slot=>slot!=null)).size;
     const controls=Object.entries(modes).map(([id,name])=>btn('cv-mode',name,'cv-mode',
       attr(id)+' aria-pressed="'+(mode===id)+'"')).join('');
-    const instructions = !count ? '可拖入多张 JPG 或 PNG，每张最多 5 MB。单张默认共用，多张默认顺序分配。' :
-      (mode==='uniform'?'共用第 1 张。':mode==='cycle'?'按顺序用完后从第 1 张开始。':'图片用完后，剩余文章留空。')+
-      '拖动图片可排序。';
+    const instructions = !count ? '支持拖入多张 JPG、PNG，每张最多 5 MB。' :
+      (mode==='uniform'?'共用第 1 张。':mode==='cycle'?'用完后循环。':'用完后留空。')+
+      '拖动排序。';
     const list=files.map((f,i)=>`<div draggable="true" class="cv-picture" data-slot="${i}" title="${esc(f.name)}">
       <div class="cv-image">${thumb(f.id)}<b>${number(i)}</b></div>
       <span class="cv-name">${esc(f.name)}</span>
       ${row(link('cv-replace','替换',i)+link('cv-remove','移除',i))}
       </div>`).join('');
-    const stats= count+' 张图片 · '+assigned+' / '+available+' 篇已分配'+(empty?' · 还缺 '+empty+' 张':'')+
+    const stats= !count?'':count+' 张 · 已分配 '+assigned+' 篇'+(empty?' · 还缺 '+empty+' 张':'')+
       (count>used?' · '+(count-used)+' 张未用':'');
     const picker=repair?'cover-repair':target==='review' && count?'cv-more':'cover-default';
     return `<section class="cv-panel" data-pool="${target}">
       <div class="qs-summary">
         <div>${row('<strong>'+(repair?'补充封面':'批量封面')+'</strong><span class="cv-count">'+stats+'</span>')}</div>
         ${row((count>1?link('cv-sort','按文件名排序'):'')+(count?link('cv-clear','清空'):'')+
-          btn(picker,count?'追加图片':repair?'选择封面':'选择共用封面'))}
+          btn(picker,count?'追加图片':repair?'选择封面':'添加封面'))}
       </div>
       <div class="qs-row"><div class="cv-modes" role="group" aria-label="封面分配方式">${controls}</div>
         ${sub(instructions)}</div>
       ${count?'<div class="cv-images">'+list+'</div>':''}
-      ${!repair && allocated.length>available?sub('已保留 '+(allocated.length-available)+' 篇独立封面，分配时自动跳过。'):''}
+      ${!repair && allocated.length>available?sub('已跳过 '+(allocated.length-available)+' 篇独立封面。'):''}
       </section>`;
   }
   function modify(pool,key,id) {

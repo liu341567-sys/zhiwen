@@ -6,7 +6,7 @@ const { text, content, makePlan, digest } = require('./plan');
 const timing = require('./schedule');
 const { allocate } = require('./preflight');
 
-const active = "('queued','preparing','submitting','blocked','verify')";
+const active = "('queued','preparing','submitting')";
 // Include diagnostics saved by 0.3.41. Never infer retry eligibility from translated messages.
 const jobSource = `FROM jobs j JOIN drafts d ON d.batch=j.batch AND d.mediaId=j.mediaId
   LEFT JOIN job_covers c ON c.job=j.id LEFT JOIN job_reports r ON r.job=j.id`;
@@ -74,9 +74,9 @@ class Studio {
       this.db.exec('CREATE INDEX IF NOT EXISTS calendar_times ON jobs(scheduledAt,profileId) WHERE scheduledAt IS NOT NULL');
     });
     // A restart never implicitly authorizes a second click, or catch-up work.
-    this.db.exec(`UPDATE batches SET paused=1 WHERE id IN (SELECT batch FROM jobs WHERE state IN ${active});
+    this.db.exec(`UPDATE batches SET paused=1 WHERE id IN (SELECT batch FROM jobs WHERE state IN ${active} OR state='blocked');
       UPDATE jobs SET state='queued',note='上次执行中断，等待继续' WHERE state='preparing';
-      UPDATE jobs SET state='verify',note='提交期间中断，请先核对平台作品记录' WHERE state='submitting';`);
+      UPDATE jobs SET state='verify',note='提交时中断，未收到回执' WHERE state='submitting';`);
   }
   close() {
     try {
@@ -223,14 +223,18 @@ class Studio {
       return id;
     });
   }
-  inUse(profileId) { return !!this.db.prepare(`SELECT 1 FROM jobs WHERE profileId=? AND state IN ${active}`).get(profileId); }
+  inUse(profileId) {
+    return !!this.db.prepare(`SELECT 1 FROM jobs WHERE profileId=? AND (state IN ${active} OR state='blocked')`).get(profileId);
+  }
   next() {
+    // An error belongs to one article. Only work still in flight owns the
+    // account. Neither a failed task nor an uncertain click re-enters the queue.
     const row = this.db.prepare(`SELECT j.*, d.title,d.body,h.headings,COALESCE(c.cover,d.cover) AS cover FROM jobs j JOIN batches b ON b.id=j.batch
       JOIN drafts d ON d.batch=j.batch AND d.mediaId=j.mediaId
       LEFT JOIN draft_headings h ON h.batch=j.batch AND h.mediaId=j.mediaId
       LEFT JOIN job_covers c ON c.job=j.id
       WHERE b.paused=0 AND j.state='queued' AND NOT EXISTS (
-        SELECT 1 FROM jobs x WHERE x.profileId=j.profileId AND x.state IN ('blocked','verify','preparing','submitting')
+        SELECT 1 FROM jobs x WHERE x.profileId=j.profileId AND x.state IN ('preparing','submitting')
       ) ORDER BY j.id LIMIT 1`).get();
     if (row) row.headings = JSON.parse(row.headings || '[]');
     return row;
@@ -256,6 +260,7 @@ class Studio {
       sum(j.state IN ('submitted','scheduled','published')) AS sent,sum(j.state='cancelled') AS cancelled,
       count(j.scheduledAt) AS timed,sum(j.state='scheduled') AS scheduled,sum(j.state='published') AS published,
       sum(j.state='verify') AS uncertain,sum(j.state='blocked') AS blocked,
+      sum(j.state='queued') AS queued,
       sum(j.state IN ('preparing','submitting')) AS running
       FROM batches b JOIN jobs j ON j.batch=b.id GROUP BY b.id ORDER BY b.created DESC,b.rowid DESC`).all();
   }
@@ -311,8 +316,22 @@ class Studio {
       }
     });
   }
+  deleteHistory(batch) {
+    // A plan owns its snapshots, reports and cover overrides. Shared media
+    // and source files stay untouched. Unreferenced covers expire on close.
+    this.transaction(()=>{
+      if (!this.submitted(batch)) throw new Error('发布记录已删除。');
+      if (this.db.prepare(`SELECT 1 FROM jobs WHERE batch=? AND state IN ${active} LIMIT 1`).get(batch)) {
+        throw new Error('计划尚未结束，请等待完成或先取消未提交的任务。');
+      }
+      this.db.prepare('DELETE FROM jobs WHERE batch=?').run(batch);
+      this.db.prepare('DELETE FROM drafts WHERE batch=?').run(batch);
+      this.db.prepare('DELETE FROM batches WHERE id=?').run(batch);
+    });
+  }
   control(input) {
     const {action,batch,id} = input;
+    if (action==='delete-history') return this.deleteHistory(batch);
     if (action==='add-cover') return this.applyCover(input);
     if (!this.submitted(batch)) throw new Error('该批次不存在。');
     if (action==='pause'||action==='resume') {

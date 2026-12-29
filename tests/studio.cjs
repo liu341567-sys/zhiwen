@@ -223,14 +223,14 @@ async function run() {
     });
     await selectFile('import', files);
     await page.waitForFunction(() => document.querySelectorAll('[data-pick]').length === 3);
-    await press('all');
+    await page.check('#qs-page');
     await press('move');
     await page.locator('#qs-move-folder').fill('专栏');
     await press('move-files');
     await page.locator('#qs-folder-filter option[value="专栏"]').waitFor({state:'attached'});
     await press('accounts');
     await page.waitForFunction(() => document.querySelectorAll('[data-pick]').length === 2);
-    await press('all');
+    await page.check('#qs-page');
     await press('information');
     await page.check('#qs-topics');
     await selectFile('cover-default', path.join(root,'src/assets/qiye.png'));
@@ -284,7 +284,7 @@ async function run() {
     const ids = await studio('save',['其他文章','待核实文章','排队文章'].map(title => ({title,kind:'article',body:'发布成功'})));
     const ticket = await studio('preview',{ articles:ids.map(id => ({id,revision:1})),accounts:accounts.map(p => p.id),mode:'round' });
     await studio('confirm',ticket.id);
-    await waitForCounts(0,2,0);
+    await waitForCounts(0,3,0);
     assert.equal((await posts()).length,3);
     await assert.rejects(page.evaluate(id => window.browserAPI.deleteProfile(id),accounts[0].id),/发布任务/);
     const jobs = (await studio('jobs',{batch:ticket.id})).rows;
@@ -314,7 +314,7 @@ async function run() {
     await page.waitForFunction(()=>document.querySelector('#qs-dialog[open]')===null);
     assert.deepEqual(JSON.parse(fs.readFileSync(output,'utf8')),draftReport);
     await app.evaluate(() => { globalThis.scenarios = ['matching']; });
-    for (const x of jobs.slice(0,2)) await studio('control',{action:'retry',id:x.id,batch:ticket.id});
+    for (const x of jobs) await studio('control',{action:'retry',id:x.id,batch:ticket.id});
     await waitForCounts(2,0,1);
     assert.deepEqual((await posts()).slice(3).map(x => x.i),[0,1,0]);
     await assert.rejects(studio('control',{action:'retry',id:jobs[1].id,batch:ticket.id}),/状态/);
@@ -401,7 +401,7 @@ async function run() {
     const pair = await studio('save',['补图甲','补图乙'].map(title=>({kind:'article',title,body:'原任务正文'})));
     const repair = await studio('preview',{articles:pair.map(id=>({id,revision:1})),accounts:[accounts[0].id],mode:'round'});
     await studio('confirm',repair.id);
-    await waitForCounts(0,1,0);
+    await waitForCounts(0,2,0);
     await studio('control',{batch:repair.id,action:'pause'});
     await page.locator('[data-do=mode][data-id=history]').click();
     await page.locator('[data-do="pv-more"][data-id="'+repair.id+'"]').click();
@@ -475,6 +475,33 @@ async function run() {
     assert.match(stopped.note,/标题层级/);
     assert.equal((await studio('report',stopped.id)).actions.at(-1).step,'check-headings');
     assert.equal((await posts()).length,9);
+
+    // Same account, no further user action and no second click on lost receipts.
+    await app.evaluate(()=>{globalThis.scenarios=['classic'];});
+    const sequence=['待核实首篇','中间文章照常提交','待核实末篇'];
+    const trio=await studio('save',sequence.map(title=>({title,body:'连续发布测试',kind:'article'})));
+    const auto=await studio('preview',{name:'整批执行测试',articles:trio.map(id=>({id,revision:1})),
+      accounts:[accounts[0].id],mode:'round'});
+    await studio('confirm',auto.id);
+    await waitForCounts(1,0,2);
+    assert.deepEqual((await posts()).slice(9).map(p=>p.title),sequence);
+    await page.locator('[data-do=mode][data-id=history]').click();
+    const record=page.locator('.pv-record').filter({hasText:'整批执行测试'});
+    await record.getByText(/结果未知 2/).waitFor();
+    assert.match(await record.innerText(),/已处理 3 \/ 3/);
+    assert.doesNotMatch(await record.innerText(),/待核实/);
+    assert.ok(await page.locator('#qs-outstanding').isHidden());
+    await record.locator('[data-do=pv-more]').click();
+    await press('delete-history');
+    await page.locator('#qs-dialog [data-do=dismiss]').last().click();
+    assert.equal((await studio('jobs',{batch:auto.id})).total,3);
+    await press('plans');
+    await record.locator('[data-do=delete-history]').click();
+    await press('confirm-delete-history');
+    await record.waitFor({state:'detached'});
+    assert.equal((await studio('jobs',{batch:auto.id})).total,0);
+    assert.equal((await studio('list')).filter(x=>trio.includes(x.id)).length,3);
+    assert.equal((await posts()).length,12);
     assert.deepEqual(errors,[]);
     console.log('Studio: batch publishing, session isolation, ambiguous receipts, draft recovery and paused cover repair passed.');
   } catch (err) {

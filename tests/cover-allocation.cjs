@@ -74,7 +74,7 @@ async function run() {
     for (const item of media) await page.locator('[data-pick="'+item.id+'"]').check();
     await press('accounts');
     await page.locator('[data-pick]').first().waitFor();
-    await press('all'); await press('information');
+    await page.check('#qs-page'); await press('information');
     const firstRow=page.locator('.cv-article').filter({has:button('tune',first)});
     await firstRow.waitFor();
     assert.equal(await firstRow.locator('.cv-issues .qs-status').count(),2);

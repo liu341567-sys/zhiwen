@@ -108,7 +108,7 @@ test('only one approval is consumed, snapshots survive deletion, duplicate conte
   assert.deepEqual(sent,[['文章0','甲'],['文章1','乙'],['文章2','甲']]);
 });
 
-test('before-submit failures can retry explicitly, ambiguous clicks lock only that environment until resolved', async t => {
+test('failures and uncertain clicks never gate later jobs on either account or trigger automatic retries', async t => {
   const calls = [];
   const {store,queue} = setup(t,async (task,{beforeSubmit}) => {
     calls.push(task.title);
@@ -121,15 +121,15 @@ test('before-submit failures can retry explicitly, ambiguous clicks lock only th
   const batch = queue.confirm(queue.preview(request(ids)).id);
   await queue.runner;
   const jobs = () => store.jobs({batch}).rows;
-  assert.deepEqual(jobs().map(x=>x.state),['blocked','verify','queued','queued']);
+  assert.deepEqual(jobs().map(x=>x.state),['blocked','verify','submitted','submitted']);
   assert.equal(store.jobs({batch,problems:true}).total,2);
   assert.throws(() => queue.control({batch,id:jobs()[1].id,action:'retry'}),/状态/);
   queue.control({batch,id:jobs()[0].id,action:'retry'});
   await queue.runner;
-  assert.deepEqual(calls,['文章0','文章1','文章0','文章2']);
+  assert.deepEqual(calls,['文章0','文章1','文章2','文章3','文章0']);
   queue.control({batch,id:jobs()[1].id,action:'acknowledge'});
   await queue.runner;
-  assert.deepEqual(calls,['文章0','文章1','文章0','文章2','文章3']);
+  assert.deepEqual(calls,['文章0','文章1','文章2','文章3','文章0']);
   assert.equal(store.batches()[0].sent,4);
 });
 
@@ -323,4 +323,101 @@ test('bulk cover repair checks the batch snapshot and excludes existing covers, 
   const after = store.jobs({batch}).rows;
   assert.deepEqual(after.filter(j=>j.hasCover).map(j=>j.id),[0,1,8,9].map(i=>rows[i].id));
   assert.deepEqual(after.map(j=>j.state),['queued','queued','blocked','submitted','verify','cancelled','preparing','submitting','queued','queued','cancelled']);
+});
+
+test('one confirmation drains the whole account after ambiguous clicks, including scheduled batches',async t=>{
+  for(const timed of [false,true]) {
+    const sent=[];
+    const {store,queue}=setup(t, async(job,{beforeSubmit})=>{
+      beforeSubmit();
+      sent.push(job.id);
+      if (sent.length===1) throw new Error('未收到回执');
+      if (sent.length===2) return null;
+      return job.scheduledAt?{scheduledAt:job.scheduledAt,message:'平台已定时'}:'已提交';
+    });
+    const input=request(media(store,4),['甲']);
+    if(timed) {
+      const timing=require('../src/publishing/schedule');
+      input.schedule={mode:'interval',scope:'shared',date:timing.date(Date.now()+timing.day),time:'09:00',
+        minutes:60,from:'08:00',to:'20:00',cap:0};
+    }
+    const batch=queue.confirm(queue.preview(input).id);
+    await queue.runner;
+    const jobs=store.jobs({batch}).rows;
+    assert.deepEqual(sent,jobs.map(j=>j.id));
+    const state=timed?'scheduled':'submitted';
+    assert.deepEqual(jobs.map(j=>j.state),['verify','verify',state,state]);
+    assert.equal(store.batches()[0].queued,0);
+    assert.equal(store.batches()[0].sent,2);
+    assert.equal(store.batches()[0].uncertain,2);
+    assert.equal(store.inUse('甲'),false);
+    assert.throws(()=>queue.control({action:'retry',batch,id:jobs[0].id}),/状态/);
+    queue.confirm(batch);
+    const other=queue.confirm(queue.preview(request(store.save([article(99)]),['甲'])).id);
+    await queue.runner;
+    assert.equal(store.jobs({batch:other}).rows[0].state,'submitted');
+    assert.equal(new Set(sent).size,5);
+    assert.equal(sent.length,5);
+  }
+});
+
+test('history deletion removes only one local plan, rejects live work and keeps shared media and other plans',t=>{
+  const {store}=setup(t);
+  const cover=store.putCover(Buffer.from('shared'));
+  const [id]=store.save([{...article(1),headings:[{line:0,level:2}],cover}]);
+  const batch='first';
+  store.enqueue(batch,store.plan(request([id],['甲']),profiles));
+  store.enqueue('second',store.plan(request([id],['乙']),profiles));
+  const [job]=store.jobs({batch}).rows;
+  const del=()=>store.control({action:'delete-history',batch});
+  store.control({batch,action:'pause'});
+  assert.throws(del,/尚未结束/);
+  store.control({batch,action:'resume'});
+  store.transition(job.id,'queued','preparing');
+  assert.throws(del,/尚未结束/);
+  store.transition(job.id,'preparing','submitting');
+  assert.throws(del,/尚未结束/);
+  store.transition(job.id,'submitting','verify');
+  store.saveReport(job.id,{phase:'submit'});
+  store.db.prepare('INSERT INTO job_covers VALUES(?,?)').run(job.id,cover);
+  del();
+  assert.throws(del,/已删除/);
+  assert.deepEqual(store.batches().map(b=>b.id),['second']);
+  assert.equal(store.jobs({batch}).total,0);
+  assert.throws(()=>store.report(job.id),/诊断/);
+  assert.equal(store.db.prepare('SELECT count(*) n FROM job_covers').get().n,0);
+  assert.equal(store.db.prepare('SELECT count(*) n FROM draft_headings').get().n,1);
+  assert.equal(store.read(id).cover,cover);
+  assert.equal(store.getCover(cover).toString(),'shared');
+  assert.equal(store.next().batch,'second');
+  assert.deepEqual(store.db.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+
+test('deleting a scheduled plan clears only its local reservations and repeat matches without another delivery',async t=>{
+  const timing=require('../src/publishing/schedule');
+  let posts=0;
+  const {store,queue}=setup(t, async(job,{beforeSubmit})=>{
+    beforeSubmit();
+    posts++;
+    return {scheduledAt:job.scheduledAt,message:'已接收'};
+  });
+  const ids=media(store,2);
+  const schedule={mode:'once',scope:'account',cap:0,date:timing.date(Date.now()+timing.day),time:'12:30'};
+  const inputs=profiles.map((p,i)=>({...request([ids[i]],[p.id]),schedule}));
+  const batches=[];
+  for (const input of inputs) {
+    batches.push(queue.confirm(queue.preview(input).id));
+    await queue.runner;
+  }
+  const start=timing.parse(schedule.date+'T00:00');
+  const calendar=()=>store.calendar({start,end:start+timing.day}).map(j=>j.batch);
+  assert.deepEqual(calendar(),batches);
+  assert.ok(queue.preview(inputs[0]).tasks[0].repeatToken);
+  queue.control({action:'delete-history',batch:batches[0]});
+  await queue.runner;
+  assert.deepEqual(calendar(),[batches[1]]);
+  assert.deepEqual(store.reservations().map(j=>j.profileId),['乙']);
+  assert.ok(!queue.preview(inputs[0]).tasks[0].repeatToken);
+  assert.ok(queue.preview(inputs[1]).tasks[0].repeatToken);
+  assert.equal(posts,2);
 });

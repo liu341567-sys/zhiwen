@@ -93,7 +93,7 @@ class Publisher {
         }
         const reason = String(err.message || '未能完成操作').slice(0, 180);
         if (job.crossed) {
-          this.store.transition(task.id, 'submitting', 'verify', reason + ' 请核实平台作品记录，勿重复提交。');
+          this.store.transition(task.id, 'submitting', 'verify', reason);
         } else if (!job.cancelled) {
           const aborted = job.controller.signal.aborted;
           this.store.transition(task.id, 'preparing', aborted ? 'queued' : 'blocked', aborted ? '等待继续' : reason);

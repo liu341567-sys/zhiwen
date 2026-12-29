@@ -582,7 +582,7 @@ function registerIPC() {
   handle('delete', async id => {
     store.get(id);
     if (publishStudio().hasCollector(id)) throw new Error('请先关闭此环境的页面采集器。');
-    if (publishStudio().inUse(id)) throw new Error('此环境还有发布任务，请先核实或取消未完成的任务。');
+    if (publishStudio().inUse(id)) throw new Error('此环境还有发布任务，请先完成或取消未提交的任务。');
     await closeView(id);
     const ownSession = getSession(id);
     await ownSession.clearStorageData();
@@ -766,7 +766,7 @@ if (!app.requestSingleInstanceLock()) {
     if (quitting) return;
     quitting = true;
     const publishingStopped = studio?.close().catch(() => {
-      dialog.showErrorBox('发布记录', '发布记录未能正常关闭，下次启动请核实未完成的任务。');
+      dialog.showErrorBox('发布记录', '发布记录未能正常关闭，下次启动请查看计划进度。');
     });
     clearTimeout(windowSizeTimer);
     stopDiagnostics('app-exit');

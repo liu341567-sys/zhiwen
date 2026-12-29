@@ -75,7 +75,7 @@ async function run() {
             const data=JSON.parse(await request.text());
             globalThis.posts.push({...data,i,url:request.url});
             const ret={article_id:'test-123'};
-            if (!i && variant==='normal') ret.schedule_time=data.stamp;
+            if (!i && variant==='normal' && data.title!=='定时丢失回执') ret.schedule_time=data.stamp;
             if (variant==='mismatch') ret.schedule_time=data.stamp.slice(0,11)+'08:05';
             return new Response('bjhpublish('+JSON.stringify({errno:0,ret})+');');
           }
@@ -122,9 +122,9 @@ async function run() {
     };
     await studio('save',['清晨步道','午间花园','傍晚河畔'.repeat(16)].map(title=>({title,body:'排期正文',kind:'article'})));
     await page.click('#publishing-navigation');
-    await press('all');
+    await page.check('#qs-page');
     await press('accounts');
-    await press('all');
+    await page.check('#qs-page');
     await press('information');
     await press('timeline');
     await press('sc-mode','interval');
@@ -200,7 +200,24 @@ async function run() {
       const [job]=await waitFor(ticket.id,[i>1?'verify':'blocked']);
       if (variant!=='ambiguous') await studio('control',{batch:ticket.id,id:job.id,action:i>1?'discard':'skip'});
     }
-    assert.equal((await posts()).length,5);
+    // The preceding uncertain job must not block later plans. In this one,
+    // lose the first timed receipt and still get exactly one click per article.
+    await app.evaluate(()=>{globalThis.variant='normal';});
+    const titles=['定时丢失回执','定时继续提交'];
+    const ids=await studio('save',titles.map(title=>({title,body:'连续定时测试',kind:'article'})));
+    const next=await studio('preview',{articles:ids.map(id=>({id,revision:1})),accounts:[accounts[0].id],mode:'round',
+      schedule:{mode:'interval',scope:'shared',cap:0,date:target,time:'20:15',minutes:60,from:'00:00',to:'23:59'}});
+    await studio('confirm',next.id);
+    await waitFor(next.id,['verify','scheduled']);
+    assert.equal((await posts()).length,7);
+    assert.deepEqual((await posts()).slice(5).map(t=>[t.title,t.stamp]),titles.map((title,i)=>[title,target+'T'+(20+i)+':15']));
+    await press('mode','history');
+    await press('pv-more',next.id);
+    await press('delete-history');
+    await press('confirm-delete-history');
+    await page.locator('.pv-record').first().waitFor();
+    assert.ok(!(await studio('batches')).batches.some(b=>b.id===next.id));
+    assert.equal((await posts()).length,7);
     assert.ok((await posts()).every(t=>t.url.includes('/pcui/article/publish')&&t.stamp));
     assert.deepEqual(errors,[]);
     console.log('Native editor scheduling: exact time, scoped confirmation, calendar, guarded failures and ambiguous receipts passed.');

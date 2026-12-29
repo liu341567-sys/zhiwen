@@ -73,7 +73,12 @@ async function run() {
         return html(editor+script);
       });
     },{worker:partition(profile.id),url:EDITOR_URL,editor,script});
-    const page=await app.firstWindow();
+    let page;
+    for (let i=0;i<200&&!page;i++) {
+      page=app.windows().find(p=>p.url().endsWith('/renderer/index.html'));
+      if (!page) await new Promise(resolve=>setTimeout(resolve,50));
+    }
+    assert.ok(page);
     await page.waitForSelector('#publishing-navigation');
     const studio=(cmd,input)=>page.evaluate(([cmd,input])=>window.browserAPI.studio(cmd,input),[cmd,input]);
     const current=()=>app.evaluate(()=>globalThis.scenario);

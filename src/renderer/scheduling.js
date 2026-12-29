@@ -3,7 +3,7 @@
 window.createSchedulePanel = ui => {
   const {get,esc,row,btn,link,primary,attr,option,check,sub,pad,footer,openModal,request,notify,dialog} = ui;
   const time = window.qiyeSchedule;
-  const formats = {now:['立即发布','确认后直接发布'],once:['统一定时','同一时间发布'],interval:['间隔排期','按分钟或小时'],daily:['按天排期','每日一个或多个时点']};
+  const formats = {now:['立即发布','按顺序提交'],once:['统一定时','同一时间发布'],interval:['间隔排期','按分钟或小时'],daily:['按天排期','每日固定时刻']};
   const icons = {
     now:'m21 3-6 18-4-8-8-4ZM11 13 21 3',
     once:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2',
@@ -36,13 +36,13 @@ window.createSchedulePanel = ui => {
   const dateField = () => field(rule.mode==='once'?'发布日期':'开始日期',input('date','date',rule.date));
   const controls = () => {
     if (rule.mode==='once') return block('发布时间',row(dateField()+clock('time','发布时刻')))+
-      block('同时发布',check('together','允许本批同一账号的多篇文章使用同一个时间',rule.together));
+      block('同时发布',check('together','允许同账号多篇同时发布',rule.together));
     if (rule.mode==='interval') return block('首次发布',row(dateField()+clock('time','首次时间')))+
       block('循环间隔',row('每'+input('number','amount',rule.amount,'min="1" max="10080" aria-label="间隔数值"')+
         `<select data-rule="unit" aria-label="间隔单位">${option(60,'小时',rule.unit)+option(1,'分钟',rule.unit)}</select>发布下一篇`))+
-      block('允许时段',row(clock('from','每日开始')+clock('to','每日结束'))+sub('超出时段后，顺延到下一个允许的时刻。'));
+      block('允许时段',row(clock('from','每日开始')+clock('to','每日结束'))+sub('超出时段自动顺延。'));
     return block('重复周期',row(dateField()+field('每隔几天',input('number','days',rule.days,'min="1" max="365"')))+
-      sub('1 表示每天。按起始日计算周期，再筛选星期并跳过指定日期。'))+
+      sub('填 1 表示每天。'))+
       block('发布星期',`<div class="sc-week">${[1,2,3,4,5,6,0].map(i=>btn('sc-week',week[i],'sc-chip',attr(i)+
         ' aria-label="星期'+week[i]+'" aria-pressed="'+rule.weekdays.includes(i)+'"')).join('')}</div>`)+
       block('每日时点',row(rule.times.map((v,i)=>`<div class="sc-slot">${input('time','slot'+i,v,'aria-label="时间点 '+(i+1)+'"')}
@@ -70,35 +70,34 @@ window.createSchedulePanel = ui => {
       dates.set(d,(dates.get(d)||0)+1);
     }
     const problems = tasks.filter(t=>t.issue);
-    const info = !tasks.length ? '任务已全部移出，可到核对页恢复。' : rule.mode==='now' ? '确认后立即逐篇提交。' :
+    const info = !tasks.length ? '已全部移出，可在下一步恢复。' : rule.mode==='now' ? '确认一次，按顺序自动提交。' :
       '北京时间 · ' + short(tasks[0].scheduledAt)+' 至 '+short(tasks.at(-1).scheduledAt);
     panel.innerHTML = `<div class="sc-metrics"><div><strong>${tasks.length}</strong>条任务</div>
       <div><strong>${count}</strong>个账号</div>${dates.size?'<div><strong>'+dates.size+'</strong>个发布日</div>':''}</div>
       ${sub(info)}<div class="sc-bars">${[...dates].slice(0,7).map(([d,n])=>`<div><span>${d.slice(5)}</span>
       <progress value="${n}" max="${Math.max(...dates.values())}"></progress><b>${n} 条</b></div>`).join('')}</div>
       ${dates.size>7 ? sub('另有 '+(dates.size-7)+' 个发布日') : ''}
-      ${problems.length ? '<div class="sc-error">'+problems.length+' 条需调整 · '+esc(problems[0].issue)+'。可在核对页改时间。</div>' : ''}
+      ${problems.length ? '<div class="sc-error">'+problems.length+' 条需调整 · '+esc(problems[0].issue)+'</div>' : ''}
       ${tasks.some(t=>t.locked) ? sub('已保留 '+tasks.filter(t=>t.locked).length+' 条手动锁定时间。') : ''}`;
   }
   function render(tasks,distribution) {
     base=tasks; spread=distribution;
     const now = rule.mode==='now';
     const options = option('','选择排期模板',selectedTemplate)+templates.map((t,i)=>option(String(i),t.name,selectedTemplate)).join('');
-    get('head').innerHTML=pad('<div><h2>发布排期</h2>'+sub('按素材选择顺序分配，每条任务只发布一次。')+'</div>'+
+    get('head').innerHTML=pad('<h2>发布排期</h2>'+
       row(`<select id="sc-template" aria-label="排期模板">${options}</select>`+
         (selectedTemplate!=='' ? link('sc-delete-template','删除模板'):'')+(!now?link('sc-template','存为模板'):'')));
     get('filters').innerHTML=`<div class="sc-choices">${Object.entries(formats).map(([key,[name,help]])=>
       btn('sc-mode',icon(key)+'<span><b>'+name+'</b>'+sub(help)+'</span>','sc-choice',attr(key)+' aria-pressed="'+(key===rule.mode)+'"')).join('')}</div>`;
     const scope = ['account','shared'].map((key,i)=>btn('sc-scope',i?'所有账号共用':'各账号独立','sc-chip',
       attr(key)+' aria-pressed="'+(key===rule.scope)+'"')).join('');
-    const form = now ? `<div class="sc-now">${icon('now')}<div><h3>立即提交到百家号</h3>
-      ${sub('下一步核对文章、账号和封面。需要指定发布时间，请选择上方任一定时方式。')}</div></div>` :
+    const form = now ? '' :
       controls() + (rule.mode!=='once' ? block('排期范围',row(scope)+sub(rule.scope==='account'?
-        '每个账号从第一个时点开始，分别消耗自己的时点。':'全批按顺序使用同一组时点，每个时点安排一条任务。')):'')+
+        '各账号从同一时间开始排期。':'所有账号共用时间表，每个时点一篇。')):'')+
       block('每日上限',row(input('number','cap',rule.cap,'min="0" max="10000" aria-label="每个账号每日上限"')+'条 / 账号')+
-        sub('0 表示不设上限。冲突检测包含栖页内其他批次的定时任务。'));
-    get('list').innerHTML=`<div class="sc-layout"><div>${form}</div><aside><h3>排期预估</h3><div id="qs-sc-estimate" aria-live="polite"></div>
-      ${now?'':'<div class="sc-safety"><b>百家号平台定时</b>'+sub('提前 1 小时至 7 天预检，以账号页面为准。确认后立即逐条设置，平台接收后可关闭栖页。')+'</div>'}</aside></div>`;
+        sub('填 0 不限，计入其他计划的定时任务。'));
+    get('list').innerHTML=now?'<div class="sc-now" id="qs-sc-estimate" aria-live="polite"></div>':`<div class="sc-layout"><div>${form}</div><aside><h3>排期预估</h3><div id="qs-sc-estimate" aria-live="polite"></div>
+      <div class="sc-safety"><b>百家号平台定时</b>${sub('需提前 1 小时至 7 天。平台接收后可关闭栖页。')}</div></aside></div>`;
     footer(now?'立即发布':'平台定时 · 北京时间',btn('back','上一步')+primary('review',(now?'核对任务':'生成排期并核对')+ui.icon('go')));
     estimate();
   }
@@ -151,7 +150,7 @@ window.createSchedulePanel = ui => {
       case 'sc-undo-skip': rule.skip=rule.skip.filter(d=>d!==id); break;
       case 'sc-template':
         openModal('保存排期模板',field('模板名称',input('text','name','','maxlength="36" placeholder="例如 每天早晚各一篇"'))+
-          '<div class="qs-full">'+sub('保存发布时间、周期、范围与上限。开始日期、跳过日期及单条调整仅用于当前批次。')+'</div>',
+          '<div class="qs-full">'+sub('不保存起始日期、跳过日期和单篇改动。')+'</div>',
           btn('dismiss','取消')+primary('sc-store','保存模板'));
         return;
       case 'sc-store': {
@@ -194,7 +193,7 @@ window.createSchedulePanel = ui => {
   function selection(timed,removed,removedView) {
     if (removedView) return '';
     const pickedRepeats=previewRows.some(t=>picked.has(t.key)&&t.repeatToken);
-    return `<div class="qs-bulk">${row(link('sc-pick','选中全部 '+matches.length+' 条结果')+
+    return `<div class="qs-bulk">${row(link('sc-pick','全选 '+matches.length+' 条')+
       (picked.size ? link('sc-unpick','清空选择')+link('rv-remove-selected','移出所选 '+picked.size+' 条')+
         (pickedRepeats?link('rv-allow-selected','允许所选重复发布')+link('rv-skip-selected','跳过所选重复'):'')+
         (timed?link('sc-shift','批量调整 '+picked.size+' 条'):'') : ''))}
@@ -232,7 +231,7 @@ window.createSchedulePanel = ui => {
         adjustment=[id];
         return openModal('修改发布时间',`<div class="qs-full"><strong>${esc(t.title)}</strong>${sub(t.profileName+' · 北京时间')}</div>
           <label class="qs-field qs-full">平台定时时间<input id="sc-edit-time" type="datetime-local" value="${time.format(t.scheduledAt)}"></label>
-          <div class="qs-full">${sub('修改后锁定此条时间，重新排期时会保留。')}</div>`,btn('dismiss','取消')+primary('sc-apply-time','保存时间'));
+          <div class="qs-full">${sub('手动调整后自动锁定。')}</div>`,btn('dismiss','取消')+primary('sc-apply-time','保存时间'));
       }
       case 'sc-apply-time': {
         const v=document.getElementById('sc-edit-time').value;
@@ -244,7 +243,7 @@ window.createSchedulePanel = ui => {
           <select id="sc-direction" aria-label="移动方向"><option value="1">延后</option><option value="-1">提前</option></select>
           <input type="number" id="sc-delta" aria-label="偏移量" min="1" max="10080" value="1">
           <select id="sc-duration" aria-label="偏移单位"><option value="60">小时</option><option value="1">分钟</option><option value="1440">天</option></select>
-          </div><div class="qs-full">${sub('所选任务按相同偏移量调整并锁定，包含筛选外的已选项。')}</div>`,btn('dismiss','取消')+primary('sc-apply-shift','应用调整'));
+          </div><div class="qs-full">${sub('调整并锁定全部已选项，含筛选外任务。')}</div>`,btn('dismiss','取消')+primary('sc-apply-shift','应用调整'));
       case 'sc-apply-shift': {
         const value=key=>Number(document.getElementById('sc-'+key).value);
         const minutes=value('delta')*value('duration');
@@ -303,7 +302,7 @@ window.createSchedulePanel = ui => {
       '<h2>'+period+'</h2>'+btn('cal-period',ui.icon('next'),'qs-link',attr('1')+' aria-label="下一期"')+link('cal-today','今天'))+row(views));
     get('filters').innerHTML=`<div class="qs-row qs-tools">${ui.search('搜索标题、账号或编号')}
       <select id="sc-cal-account" aria-label="日历账号">${option('','全部账号',calendarAccount)+[...accounts].map(([id,n])=>option(id,n,calendarAccount)).join('')}</select>
-      <small>北京时间${view==='list'?'':' · 点击日期筛选'}</small></div>`;
+      <small>北京时间</small></div>`;
     const today=time.date(Date.now());
     const byDate=new Map();
     const data=list.filter(t=>(!calendarAccount || t.profileId===calendarAccount) &&
@@ -331,7 +330,7 @@ window.createSchedulePanel = ui => {
     get('list').innerHTML=grid+'<div class="sc-day-head">'+(selectedDate||'本期排期')+' · '+periodRows.length+' 条'+
       (selectedDate?link('cal-date','显示本期',selectedDate):'')+'</div><div id="qs-cal-list"></div>';
     ui.listCalendar(periodRows);
-    footer('只显示栖页创建的定时任务'+sub('平台已接收的任务，请在百家号修改或撤销。'),primary('new-batch','新建发布'));
+    footer(sub('已定时的作品请在百家号修改或撤销。'),primary('new-batch',ui.icon('plus')+'新建发布'));
   }
   return {picked,clearFilters:()=>{dayFilter='';accountFilter='';},reset,resetReview,current,render,readField,change,ruleAction,review,filter,selection,reviewRow,reviewChange,reviewAction,
     calendar,calendarAction,refresh:async()=>{reservations=await request('reservations');}};

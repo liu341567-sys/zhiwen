@@ -7,24 +7,22 @@ window.createPlanViews = ui => {
     openModal,footer,empty,paginate,badge,loadThumbnails,search,date,status,go,selected,items,apply} = ui;
   let name='', selection, page=0, matches=[];
   const field=()=>`<label class="pv-name">计划名称<input id="qs-plan-name" maxlength="60"
-    value="${esc(name)}" placeholder="选填，默认使用第一篇文章的标题"></label>`;
+    value="${esc(name)}" placeholder="选填，默认使用首篇标题"></label>`;
   function render() {
     const list=selected();
-    get('head').innerHTML=pad('<div><h2>新建发布计划</h2>'+sub('从文章库选择内容，再设置账号、封面和发布时间。')+'</div>'+
-      (list.length?primary('pv-open',icon('plus')+'选择素材') : ''))+
-      '<div class="qs-rule">'+field()+'</div>';
-    get('filters').innerHTML=list.length?pad('<h3>本计划文章 · '+list.length+'</h3>'+sub('按选择顺序分配账号和封面')):'';
+    get('head').innerHTML=pad(field()+(list.length?primary('pv-open',icon('plus')+'选择素材') : ''));
+    get('filters').innerHTML=list.length?'<div class="qs-bulk">已选文章 · '+list.length+'</div>':'';
     paginate(list,x=>`<div class="qs-entry">${badge('article',x.cover)}
       <div class="qs-copy"><span class="qs-name">${esc(x.title)}</span>${sub((x.folder||'未分组')+' · '+x.characters+' 字')}</div>
-      ${link('pv-drop','移出计划',x.id)}</div>`,
-      empty('尚未选择文章','支持单选、多选和跨页选择。'+(!items().length?'请先前往素材库导入文章。':''),
-        primary('pv-open',icon('plus')+'选择素材')+(!items().length?link('mode','前往素材库','library'):'')));
-    footer('已选 '+count(list.length)+' 篇文章',primary('accounts','选择平台与账号'+icon('go'),!list.length));
+      ${link('pv-drop','移出',x.id)}</div>`,
+      empty('选择要发布的文章',items().length?'支持多选和跨页选择':'请先导入文章',
+        (items().length?primary('pv-open',icon('plus')+'选择素材'):btn('mode','前往素材库','button-primary',attr('library')))));
+    footer('已选 '+count(list.length)+' 篇文章',primary('accounts','选择账号'+icon('go'),!list.length));
   }
   function open() {
     selection=new Set(selected().map(x=>x.id));
     const folders=[...new Set(items().map(x=>x.folder).filter(Boolean))].sort();
-    openModal('选择素材 · 文章库',`<div class="qs-full">
+    openModal('选择文章',`<div class="qs-full">
       <div class="qs-row pv-fields"><input id="qs-pick-search" type="search" maxlength="200" aria-label="搜索文章" placeholder="搜索标题、话题或编号">
       <select id="qs-pick-folder" aria-label="按分组选择">${option('','全部分组','')+folders.map(x=>option(x,x,'')).join('')}</select>
       ${check('pick-selected','只看已选',false)}</div><div id="qs-pick-list"></div></div>`,
@@ -40,7 +38,7 @@ window.createPlanViews = ui => {
     const size=12, pages=Math.max(1,Math.ceil(matches.length/size));
     page=Math.max(0,Math.min(at,pages-1));
     get('pick-count').textContent='已选择 '+selection.size+' 篇';
-    get('pick-list').innerHTML=`<div class="qs-summary">${link('pv-all','选择全部 '+matches.length+' 条结果')+link('pv-clear','清空选择')}</div>
+    get('pick-list').innerHTML=`<div class="qs-summary">${link('pv-all','全选 '+matches.length+' 篇')+link('pv-clear','清空选择')}</div>
       <div class="pv-results">${matches.slice(page*size,(page+1)*size).map(x=>`<label class="qs-entry">
        <input type="checkbox" data-material="${esc(x.id)}" ${selection.has(x.id)?'checked':''}>${badge('article',x.cover)}
        <span class="qs-copy"><span class="qs-name">${esc(x.title)}</span>${sub((x.folder||'未分组')+' · '+x.characters+' 字')}</span>
@@ -75,26 +73,53 @@ window.createPlanViews = ui => {
     }
   }
   const title=b=>b.name || (b.firstTitle?b.firstTitle.slice(0,60)+(b.articles>1?' 等 '+b.articles+' 篇':''):'发布计划 '+b.id.slice(0,8));
-  const phase=b=> b.sent+b.cancelled===b.total?(b.cancelled?'已结束':b.timed?'平台已接收':'全部已提交'):
-    b.paused?'已暂停':b.running?'执行中':b.blocked+b.uncertain?'待处理':'排队中';
+  const pending=b=>b.queued+b.running;
+  function phase(b) {
+    if (pending(b)) return b.paused?'已暂停':b.running?'执行中':'排队中';
+    if (b.cancelled===b.total) return '已取消';
+    if (b.blocked+b.uncertain) return '有异常';
+    if (b.sent!==b.total) return '已结束';
+    if (b.published===b.total) return '全部已发布';
+    return b.timed?'平台已接收':'全部已提交';
+  }
+  function state(b) {
+    const color=pending(b)?b.paused?'qs-muted':'qs-active':
+      b.blocked+b.uncertain?'qs-problem':b.cancelled?'qs-muted':'';
+    return status(phase(b),color);
+  }
+  function results(b) {
+    return [[b.sent-b.scheduled-b.published,'已提交'],[b.scheduled,'已定时'],[b.published,'已发布'],
+      [b.blocked,'未提交'],[b.uncertain,'结果未知'],[b.cancelled,'已取消']]
+      .filter(([n])=>n).map(([n,label])=>label+' '+n).join(' · ');
+  }
+  function meter(b) {
+    const done=b.total-pending(b);
+    return `<span class="pv-meter"><span>已处理 ${done} / ${b.total}</span>
+      <progress aria-label="已处理任务" value="${done}" max="${b.total}"></progress></span>`;
+  }
+  function deletion(b) {
+    return btn('delete-history',icon('trash')+'删除','qs-link qs-delete',attr(b.id)+
+      (pending(b)?' disabled title="请先等待完成或取消未提交任务"':' title="删除本机记录"'));
+  }
   function history(batches,only,match) {
     const visible=batches.filter(b=>(!only||b.blocked+b.uncertain)&&match(title(b),b.id));
-    get('head').innerHTML=pad('<div><h2>发布记录</h2>'+sub('按计划查看进度，点击计划查看每篇文章的发布结果。')+'</div>'+primary('new-batch','新建发布'));
+    get('head').innerHTML='';
     if(get('filters').dataset.history!=='plans') {
       get('filters').dataset.history='plans';
-      get('filters').innerHTML='<div class="qs-row qs-tools">'+search('搜索计划名称或编号')+check('only','只看异常计划',only)+'</div>';
+      get('filters').innerHTML='<div class="qs-row qs-tools pv-tools">'+search('搜索计划名称或编号')+
+        check('only','只看异常',only)+primary('new-batch',icon('plus')+'新建发布')+'</div>';
     }
     paginate(visible,b=>{
-      const issues=b.blocked+b.uncertain;
-      return `<button type="button" data-do="pv-more" ${attr(b.id)} class="qs-entry pv-record">
-        ${badge(b.timed?'calendar':'article')}<span class="qs-copy"><span class="qs-name">${esc(title(b))}</span>
-        ${sub(date(b.created)+' · '+b.id.slice(0,8)+' · '+(b.timed?'平台定时':'立即发布')+' · '+b.articles+' 篇文章 · '+b.accounts+' 个账号')}</span>
-        <span class="pv-meter">已提交 ${b.sent} / ${b.total} 条<progress value="${b.sent}" max="${b.total}"></progress></span>
-        <span>${status(phase(b),issues?'qs-problem':b.sent===b.total?'':'qs-muted')}
-        ${sub(issues?'待处理 '+b.blocked+' · 待核实 '+b.uncertain:b.cancelled?'已取消 '+b.cancelled+' 条':'')}</span>
-        <span class="qs-row pv-link">查看详情${icon('next')}</span></button>`;
-    },batches.length?empty('没有符合条件的计划','',link('reset','清空筛选')):empty('暂无发布计划','确认发布后，可在这里查看每条计划的进度。'));
-    footer('共 '+count(visible.length)+' 条计划',sub('已提交表示平台接收了稿件，公开状态以百家号为准。'));
+      const info=[date(b.created), b.timed?'平台定时':'立即发布',b.articles+' 篇文章',b.accounts+' 个账号'];
+      return `<div class="qs-entry pv-record">
+        <button type="button" data-do="pv-more" ${attr(b.id)} class="pv-detail" title="查看计划 · ${esc(b.id)}">
+          ${badge(b.timed?'calendar':'article')}<span class="qs-copy"><span class="qs-name">${esc(title(b))}</span>
+          ${sub(info.join(' · '))}</span>${meter(b)}
+          <span class="pv-result">${state(b)}${b.sent===b.total||b.cancelled===b.total?'':sub(results(b))}</span>
+          <span class="pv-link">详情${icon('next')}</span>
+        </button>${deletion(b)}</div>`;
+    },batches.length?empty('未找到计划','',link('reset','清空筛选')):empty('暂无发布记录'));
+    footer('共 '+count(visible.length)+' 个计划','');
   }
-  return {render,input,change,action,field,title,phase,history,name:()=>name.trim(),reset:()=>{name='';}};
+  return {render,input,change,action,field,title,state,results,meter,pending,deletion,history,name:()=>name.trim(),reset:()=>{name='';}};
 };
