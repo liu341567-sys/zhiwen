@@ -2,20 +2,11 @@
 
 const { ORIGIN, EDITOR_URL } = require('./plan');
 const { inEmptyEditor } = require('./editor-session');
+const { isNewArticle, waitForEditor, retryable } = require('./editor-navigation');
 const { inspectorCode } = require('./page-scripts');
 const { openSchedule } = require('./schedule-dialog');
 const timing = require('./schedule');
 const { version } = require('../../package.json');
-
-function isNewArticle(raw) {
-  try {
-    const u = new URL(raw);
-    const allowed = new Set(['type','is_from_cms','from','source','fr','app_id']);
-    return u.origin === ORIGIN && !u.username && !u.password && u.pathname === '/builder/rc/edit' &&
-      !u.hash && u.searchParams.getAll('type').length === 1 && u.searchParams.get('type') === 'news' &&
-      [...u.searchParams.keys()].every(key => allowed.has(key));
-  } catch { return false; }
-}
 
 // This function runs only in an isolated world on a new Baijiahao editor.
 // The remote page gets no preload, IPC bridge, filesystem access or credentials.
@@ -254,10 +245,13 @@ async function prepare(inspector, { url, title, body, headings = [], jpeg, targe
   }
   try {
     mark('locate-editor');
-    await until(getEditor, () => inspector.reasons[inspector.locate().reason] + '，请在发布记录查看诊断报告。', 25000);
-    await delay(850);
     check();
     const controls = getEditor();
+    const candidate = globalThis.qiyeCandidate;
+    delete globalThis.qiyeCandidate;
+    if (!candidate || candidate.url !== url || candidate.field !== controls?.field || candidate.editor !== controls?.editor) {
+      throw new Error('新建文章页已变化，已停止写入。');
+    }
     if (!controls || dialogs().length) throw new Error('编辑器需要处理弹窗，请在此环境检查平台。');
     const { field, editor } = controls;
     mark('check-existing-draft');
@@ -417,18 +411,20 @@ async function watchReceipt(wc, scheduledAt) {
   } };
 }
 
-const reopen = Symbol('occupied editor before writing');
+const reopen = Symbol('reopen before writing');
 async function deliverArticle(session, task, options) {
-  if (task.scheduledAt != null) timing.validate(task.scheduledAt);
-  const open = alternate => inEmptyEditor(session,task.profileId,options.signal,
-    clean=>attemptEditor(clean,task,options,alternate));
-  const first = await open(false);
-  // Only the read-only preflight can request a second clean window.
-  if (first === reopen) return open(true);
+  const open = previous => {
+    if (task.scheduledAt != null) timing.validate(task.scheduledAt);
+    return inEmptyEditor(session,task.profileId,options.signal,
+      clean=>attemptEditor(clean,task,options,previous));
+  };
+  const first = await open();
+  // Occupied editors and load failures share ONE extra clean window.
+  if (first?.[reopen]) return open(first[reopen]);
   return first;
 }
 
-async function attemptEditor(session, task, { cover, signal, beforeSubmit }, alternate) {
+async function attemptEditor(session, task, { cover, signal, beforeSubmit }, previous) {
   signal.throwIfAborted();
   const { BrowserWindow } = require('electron');
   const worker = new BrowserWindow({
@@ -437,15 +433,22 @@ async function attemptEditor(session, task, { cover, signal, beforeSubmit }, alt
       webSecurity: true, webviewTag: false, backgroundThrottling: false, disableDialogs: true }
   });
   const wc = worker.webContents;
+  const started = Date.now();
+  const navigation = {};
+  let phase = 'navigation';
   wc.setWindowOpenHandler(() => ({ action: 'deny' }));
   const guard = (event, url) => {
+    // did-start-navigation may have already terminated the read-only wait.
+    // Keep enforcing the boundary until the worker is destroyed.
+    if (event.isMainFrame && phase !== 'submit' && (phase === 'prepare' || !isNewArticle(url))) {
+      event.preventDefault();
+      return;
+    }
     try { if (new URL(url).origin === ORIGIN) return; } catch { /* Invalid navigation. */ }
     event.preventDefault();
   };
   wc.on('will-navigate', guard);
   wc.on('will-redirect', guard);
-  const started = Date.now();
-  let phase = 'navigation';
   const run = code => wc.executeJavaScriptInIsolatedWorld(1002, [{ code }]);
   let timer, observe, abort;
   const interrupt = new Promise((_, reject) => {
@@ -459,20 +462,32 @@ async function attemptEditor(session, task, { cover, signal, beforeSubmit }, alt
     })]);
   }
   try {
-    const entry = alternate ? EDITOR_URL + '&is_from_cms=1' : EDITOR_URL;
-    await bounded(wc.loadURL(entry, { extraHeaders:'Cache-Control: no-cache\r\n' }).catch(() => {
-      throw new Error('无法打开百家号编辑器，请检查登录状态和网络。');
-    }), 35000);
-    const url = wc.getURL();
-    if (!isNewArticle(url)) throw new Error('未进入新建文章页，请在对应环境检查登录或验证状态。');
+    const entry = previous?.reason === 'existing-draft' ? EDITOR_URL + '&is_from_cms=1' : EDITOR_URL;
+    const url = await Promise.race([waitForEditor(wc, entry, run, signal, navigation), interrupt]);
     phase = 'prepare';
+    signal.throwIfAborted();
+    if (task.scheduledAt != null) timing.validate(task.scheduledAt);
+    if (wc.getURL() !== url || wc.isLoadingMainFrame()) throw new Error('新建文章页已变化，已停止写入。');
+    // Once the writer takes over, a navigation must never replay it, even
+    // if the replacement page has the identical URL.
+    const replaced = new Promise((_, reject) => {
+      wc.on('did-start-navigation', event => {
+        if (phase === 'prepare' && event.isMainFrame && !event.isSameDocument) {
+          navigation.interruptedWhilePreparing = true;
+          reject(new Error('准备稿件时编辑页发生跳转，已停止提交。'));
+        }
+      });
+    });
     const target = task.scheduledAt == null ? null : timing.format(task.scheduledAt);
     const data = { url, title: task.title, body: task.body, headings:task.headings, jpeg: cover?.toString('base64'), target };
-    const ready = await bounded(run('(' + prepare + ')(' + inspectorCode + ',' + JSON.stringify(data) + ',' + openSchedule + ')'), target ? 135000 : 95000);
-    if (ready?.occupied && !alternate && wc.getURL() === url && !wc.isLoadingMainFrame()) return reopen;
-    if (ready?.occupied && alternate) throw new Error('两个独立窗口仍检测到内容。' + ready.error);
+    const writing = run('(' + prepare + ')(' + inspectorCode + ',' + JSON.stringify(data) + ',' + openSchedule + ')');
+    const ready = await bounded(Promise.race([writing,replaced]), target ? 135000 : 95000);
+    if (ready?.occupied && !previous && wc.getURL() === url && !wc.isLoadingMainFrame()) {
+      return { [reopen]:{ reason:'existing-draft', navigation } };
+    }
+    if (ready?.occupied && previous?.reason === 'existing-draft') throw new Error('两个独立窗口仍检测到内容。' + ready.error);
     if (!ready?.ready) throw new Error(ready?.error || '未能准备文章。');
-    observe = await bounded(watchReceipt(wc,task.scheduledAt), 5000);
+    observe = await bounded(Promise.race([watchReceipt(wc,task.scheduledAt),replaced]), 5000);
     if (wc.getURL() !== url || wc.isLoadingMainFrame()) throw new Error('发布页面已改变。');
     beforeSubmit();
     phase = 'submit';
@@ -493,14 +508,22 @@ async function attemptEditor(session, task, { cover, signal, beforeSubmit }, alt
     // Collect only the typed snapshot, never an exception payload, raw DOM,
     // request, draft, account identifier, screenshot or URL.
     if (!signal.aborted) {
-      let detail = { page:{match:'not-editor'}, actions:[] };
-      if (!wc.isDestroyed() && isNewArticle(wc.getURL())) {
+      if (phase === 'navigation' && !previous && retryable(navigation)) {
+        return { [reopen]:{ reason:'load', navigation } };
+      }
+      const locating = ['login','missing-fields'].includes(navigation.outcome);
+      if (locating) phase = 'prepare';
+      let detail = { page:{match:phase === 'navigation' && navigation.outcome !== 'not-editor' ? 'load-failed' : 'not-editor'}, actions:[] };
+      if (phase !== 'navigation' && !wc.isDestroyed() && isNewArticle(wc.getURL())) {
         try {
           detail = await bounded(run('globalThis.qiyeDiagnostic?.() || {page:(' + inspectorCode + ').snapshot(),actions:[]}'), 1800);
         } catch { detail = { page:{match:'unavailable'}, actions:[] }; }
       }
+      if (locating) detail.actions = [{step:'locate-editor',elapsedMs:0}];
       error.diagnostic = { schema:'qiye.editor/1', platform:'baijiahao', source:'worker', version,
-        phase, isolatedEditor:true, editorAttempt:alternate ? 2 : 1, elapsedMs:Date.now()-started, ...detail };
+        phase, isolatedEditor:true, editorAttempt:previous ? 2 : 1, navigation,
+        ...(previous && {reopenReason:previous.reason, previousNavigation:previous.navigation}),
+        elapsedMs:Date.now()-started, ...detail };
     }
     throw error;
   } finally {

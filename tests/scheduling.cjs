@@ -67,6 +67,7 @@ async function run() {
     await app.evaluate(({session},{url,partitions,html,picker,standard})=>{
       globalThis.posts=[];
       globalThis.variant='normal';
+      globalThis.scheduleLoads=0;
       partitions.forEach((p,i)=>{
         session.fromPartition(p).protocol.handle('https',async request=>{
           const variant=globalThis.variant;
@@ -79,6 +80,11 @@ async function run() {
             return new Response('bjhpublish('+JSON.stringify({errno:0,ret})+');');
           }
           if(request.url!==url) return new Response('<p>模拟作品列表</p>');
+          // Replace the first scheduled editor during initialization.
+          // Exactly the three requested platform schedules must still arrive.
+          if (variant==='normal' && ++globalThis.scheduleLoads===1) {
+            return new Response('<script>location.reload()</script>',{headers:{'Content-Type':'text/html'}});
+          }
           let content=html.replace('CONTROLS',i ? picker : standard).replace('NOTICE',
             variant==='ambiguous'?'发布成功':i || variant==='mismatch'?'定时发布成功':'成功');
           if (variant==='missing') content=content.replace('<span>定时发布</span>','没有定时权限');
@@ -164,6 +170,7 @@ async function run() {
     await page.locator('.pv-record').first().waitFor();
     const [batch]=(await studio('batches')).batches;
     const result=await waitFor(batch.id,['scheduled','scheduled','scheduled']);
+    assert.equal(await app.evaluate(()=>globalThis.scheduleLoads),4);
     assert.deepEqual(result.map(t=>time.format(t.scheduledAt)),['09:25','11:35','14:00'].map(v=>target+'T'+v));
     assert.deepEqual((await posts()).map(t=>[t.i,t.title,t.stamp]),result.map(t=>[accounts.findIndex(p=>p.id===t.profileId),t.title,time.format(t.scheduledAt)]));
     await press('mode','calendar');

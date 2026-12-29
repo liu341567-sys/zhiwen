@@ -805,12 +805,30 @@ window.createStudioController = ({ api, notify, action }) => {
       'open-cover':'打开封面弹窗','upload-cover':'等待封面上传','check-cover-preview':'等待裁剪预览',
       'check-cover-confirm':'等待单图确认按钮','confirm-cover':'等待封面回显','check-publish':'核对发布条件'
     };
-    const location = stages[report.actions?.at(-1)?.step] || report.page?.message || '页面跳转或无法读取';
+    const nav = report.navigation;
+    const loadErrors = {
+      'not-editor':'已拦截非新建文章页，请检查登录或验证状态', network:'页面连接失败',
+      timeout:'等待页面稳定超时', unavailable:'编辑页无法读取', loop:'页面反复刷新或跳转',
+      http:'百家号页面返回异常状态'
+    };
+    const location = report.phase === 'navigation' ? (loadErrors[nav?.outcome] || '新建文章页未完成加载') :
+      nav?.interruptedWhilePreparing ? '编辑页再次跳转，已停止提交' :
+      stages[report.actions?.at(-1)?.step] || report.page?.message || '页面跳转或无法读取';
+    const loading = n => [
+      n.httpStatus != null && 'HTTP ' + n.httpStatus,
+      n.lastNetError != null && '网络错误码 ' + n.lastNetError,
+      '跳转 ' + n.redirects + ' 次', '重新加载 ' + n.reloads + ' 次',
+      n.loadMs != null && '页面加载 ' + n.loadMs + ' 毫秒',
+      n.editorReadyMs != null && '编辑器就绪 ' + n.editorReadyMs + ' 毫秒'
+    ].filter(Boolean).join(' · ');
     const field = {empty:'空白',spacing:'仅空白符',placeholder:'占位提示',text:'已有文字',media:'媒体或链接',matches:'与本次稿件相同'};
     const draft = report.draft;
     openModal('百家号任务诊断', '<div class="qs-full"><strong>' + esc(steps[report.phase]) + ' · ' + esc(location) + '</strong>' +
       (report.isolatedEditor ? sub('本次使用独立临时窗口，未读取日常账号的本地草稿。') : '')+
-      (report.editorAttempt === 2 ? sub('首次新建时发现旧稿，已另开一个新建页。以下为第二次检查结果。') : '') +
+      (report.editorAttempt === 2 ? sub(report.reopenReason === 'load' ?
+        '首次加载失败，已另开一个独立窗口重试。' : '首次新建时发现旧稿，已另开一个新建页。以下为第二次检查结果。') : '') +
+      (report.previousNavigation ? sub('首次窗口　' + loading(report.previousNavigation)) : '') +
+      (nav ? sub('本次窗口　' + loading(nav)) : '') +
       (draft ? sub('稿件检查结果　标题 ' + field[draft.title] + ' · 正文 ' + field[draft.body] + ' · ' +
         (draft.cover ? '页面已有封面' : report.suppliedCover ? '任务已配封面' : '任务未配封面')) : '') +
       sub('以下是失败当时的后台页面结构和脚本步骤。可直接导出，无需重试发布。') +
