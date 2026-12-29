@@ -258,7 +258,9 @@ async function prepare(inspector, { url, title, body, headings = [], jpeg, targe
       draft = checkFields(field,editor);
     }
     if (!empty(draft) && !restored(draft)) protectDraft(draft);
-    if (field.maxLength > 0 && title.length > field.maxLength) throw new Error('标题超出平台长度限制。');
+    if (field.maxLength > 0 && title.length > field.maxLength) {
+      throw new Error('当前账号的标题框只允许 '+field.maxLength+' 个字符，请核对页面限制。未截断标题。');
+    }
     if (!jpeg && (modernCover() || coverModes().length) && !mode()) throw new Error(missingCover());
     if (target) {
       mark('find-schedule');

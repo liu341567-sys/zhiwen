@@ -2,7 +2,7 @@
 
 const { fromBufferPromise } = require('yauzl');
 const { SaxesParser } = require('saxes');
-const { articleTopics } = require('../article-metadata');
+const { articleTopics, titleLength, TITLE_LIMIT } = require('../article-metadata');
 
 const namespaces = new Set([
   'http://schemas.openxmlformats.org/wordprocessingml/2006/main',
@@ -151,8 +151,20 @@ async function importWord({filename,bytes}) {
   const {rows,objects} = doc;
   let start = rows.findIndex(r=>r.text);
   if (start < 0) throw new Error('没有找到可导入的 Word 正文。');
-  let title = filename.replace(/\.docx$/i,'').trim();
-  if (rows[start].level === 'title') title = rows[start++].text.replace(/\s*\n\s*/g,' ');
+  // Word's visual wrapping never creates a line break in the XML. An
+  // explicit break (Shift+Enter) can separate the title from the body.
+  const opening = rows[start];
+  const [first,...rest] = opening.text.split('\n');
+  const title = first.trim().replace(/\t+/g,' ');
+  if (title.length > 150000) throw new Error('文档首段超过 150,000 字，请拆分文档。');
+  const remainder = rest.join('\n').trimStart();
+  if (!remainder && !rows.slice(start+1).some(row=>row.text)) throw new Error('只找到标题，缺少正文。');
+  // A long first paragraph may be prose. Keep an editable copy in the
+  // body as well, so replacing the proposed title never loses that prose.
+  if (titleLength(title) <= TITLE_LIMIT) {
+    if (remainder) opening.text = remainder;
+    else start++;
+  }
   const lines = [], headings = [];
   let deep = false;
   for (const row of rows.slice(start)) {

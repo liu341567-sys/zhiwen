@@ -74,7 +74,7 @@ test('preview is private, per-batch edits do not affect the library, stale appro
   store.save([{...store.read(id),body:'替换正文'}]);
   assert.throws(() => queue.confirm(current.id),/修改/);
   assert.deepEqual(store.batches(),[]);
-  assert.throws(() => queue.preview({ ...input, articles:[{id,revision:2,edit:{title:'标题'.repeat(20)}}] }),/标题需/);
+  assert.throws(() => queue.preview({ ...input, articles:[{id,revision:2,edit:{title:'题'.repeat(65)}}] }),/标题需/);
   assert.throws(() => queue.preview({ ...input, articles:[{id,revision:2,edit:{body:'文'.repeat(40000)}}],addTopics:true }),/40,000/);
 });
 
@@ -102,7 +102,10 @@ test('only one approval is consumed, snapshots survive deletion, duplicate conte
   assert.equal(store.batches().length,1);
   assert.equal(store.batches()[0].sent,3);
   const same = store.save([article(10),article(10)]);
-  assert.throws(() => queue.preview(request(same,['乙'])),/重复分配/);
+  const conflict=queue.preview(request(same,['乙']));
+  assert.ok(conflict.tasks.every(t=>t.duplicate));
+  assert.throws(() => queue.confirm(conflict.id),/重复分配/);
+  assert.deepEqual(sent,[['文章0','甲'],['文章1','乙'],['文章2','甲']]);
 });
 
 test('before-submit failures can retry explicitly, ambiguous clicks lock only that environment until resolved', async t => {

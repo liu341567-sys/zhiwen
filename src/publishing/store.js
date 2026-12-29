@@ -4,6 +4,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { randomUUID } = require('node:crypto');
 const { text, content, makePlan, digest } = require('./plan');
 const timing = require('./schedule');
+const { allocate } = require('./preflight');
 
 const active = "('queued','preparing','submitting','blocked','verify')";
 // Include diagnostics saved by 0.3.41. Never infer retry eligibility from translated messages.
@@ -97,6 +98,9 @@ class Studio {
   list() {
     return this.db.prepare(`SELECT id,kind,revision,title,topics,folder,cover,updated,
       length(body) AS characters,json_array_length(files) AS fileCount,
+      cover<>'' AND NOT EXISTS(SELECT 1 FROM covers WHERE id=media.cover) AS coverMissing,
+      COALESCE((SELECT sum(length(t.value)+3)+1 FROM json_each(media.topics) t
+        WHERE instr(media.body,'#'||t.value||'#')=0),0) AS topicExtra,
       COALESCE((SELECT json_array_length(headings) FROM media_headings WHERE mediaId=media.id),0) AS headingCount
       FROM media ORDER BY updated DESC,rowid DESC`).all().map(x => ({ ...x, topics: JSON.parse(x.topics) }));
   }
@@ -141,8 +145,11 @@ class Studio {
     const del = this.db.prepare('DELETE FROM media WHERE id=?');
     this.transaction(() => { for (const id of ids) del.run(id); });
   }
+  requiredCovers() {
+    return new Set(this.db.prepare('SELECT DISTINCT j.profileId '+jobSource+' WHERE '+needsCover).all().map(j=>j.profileId));
+  }
   plan(input, profiles, preview = false) {
-    const plan = makePlan(input, id => this.read(id), profiles, id => this.hasCover(id));
+    const plan = makePlan(input, id => this.read(id), profiles, id => this.hasCover(id), {preview,required:this.requiredCovers()});
     const exists = this.db.prepare("SELECT state FROM jobs WHERE profileId=? AND fingerprint=? AND state<>'cancelled'");
     for (const task of plan.tasks) {
       if (exists.get(task.profileId, task.fingerprint)) {
@@ -238,32 +245,41 @@ class Studio {
     return { rows, page:index, total };
   }
   coverSelection(batch,id) {
-    const target = this.db.prepare(`SELECT d.title,j.profileId,j.profileName,b.paused ${jobSource} JOIN batches b ON b.id=j.batch
+    const target = this.db.prepare(`SELECT d.title,j.mediaId,j.profileId,j.profileName,b.paused ${jobSource} JOIN batches b ON b.id=j.batch
       WHERE j.batch=? AND j.id=? AND ${needsCover}`).get(batch,id);
     if (!target) throw new Error('该任务已变化或无需补封面，请刷新发布记录。');
-    const jobs = this.db.prepare(`SELECT j.id,j.state,j.profileId ${jobSource} WHERE j.batch=? AND
-      ((j.state='queued' AND d.cover='' AND c.job IS NULL) OR ${needsCover}) ORDER BY j.id`).all(batch);
+    const jobs = this.db.prepare(`SELECT j.id,j.state,j.profileId,j.mediaId,d.title ${jobSource} WHERE j.batch=? AND
+      ((j.state='queued' AND d.cover='' AND c.job IS NULL) OR ${needsCover}) ORDER BY d.rowid,j.id`).all(batch);
     // An unrelated account may advance while the user selects a file.
     // Invalidate only the scope the user is confirming.
     const singleToken = digest(JSON.stringify([batch,id,target.paused]));
     const token = digest(JSON.stringify([singleToken,jobs]));
-    return { ids:jobs.map(j => j.id), preview:{ ...target, batch, id, total:jobs.length,
+    const articles = [...new Map(jobs.map(j=>[j.mediaId,{id:j.mediaId,title:j.title}])).values()];
+    return { jobs, preview:{ ...target, batch,id,total:jobs.length,articles,
       accounts:new Set(jobs.map(j => j.profileId)).size, singleToken, token } };
   }
   coverPlan({batch,id}) { return this.coverSelection(batch,id).preview; }
-  applyCover({batch,id,cover,all,token}) {
+  applyCover({batch,id,cover,all,token,coverSet}) {
     return this.transaction(() => {
-      const {preview,ids} = this.coverSelection(batch,id);
+      const {preview,jobs} = this.coverSelection(batch,id);
       if (typeof all !== 'boolean' || token !== (all ? preview.token : preview.singleToken)) {
         throw new Error('批次进度已变化，请重新打开补封面窗口。');
       }
-      if (!this.hasCover(cover)) throw new Error('封面已失效，请重新添加。');
+      const group = all ? preview.articles : [{id:preview.mediaId}];
+      const {mode,ids} = coverSet || {mode:'uniform',ids:[cover]};
+      const allocation = allocate(group,mode,ids);
+      const pictures = new Map(allocation.map(x=>[x.id,x.cover]));
+      for (const pic of new Set(pictures.values())) {
+        if (!pic) throw new Error('图片数量不足，请追加图片或选择循环分配。');
+        if (!this.hasCover(pic)) throw new Error('封面已失效，请重新添加。');
+      }
       // A shared draft may also belong to another account, including an already submitted job.
       const insert = this.db.prepare('INSERT INTO job_covers VALUES(?,?)');
       const retry = this.db.prepare("UPDATE jobs SET state='queued',note='',updated=? WHERE id=? AND batch=?");
-      for (const job of all ? ids : [id]) {
-        insert.run(job,cover);
-        retry.run(Date.now(),job,batch);
+      for (const job of jobs) {
+        if (!all && job.id!==id) continue;
+        insert.run(job.id,pictures.get(job.mediaId));
+        retry.run(Date.now(),job.id,batch);
       }
     });
   }

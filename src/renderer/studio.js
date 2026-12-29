@@ -6,7 +6,7 @@ window.createStudioController = ({ api, notify, action }) => {
   const get = key => document.getElementById('qs-' + key);
   const dialog = get('dialog');
   const request = (name, input) => api.studio(name, input);
-  const { analyzeArticle, normalizeTopics, parseBody, bodySource, TITLE_LIMIT, BODY_LIMIT } = window.articleMetadata;
+  const { analyzeArticle, normalizeTopics, parseBody, bodySource, titleLength, TITLE_LIMIT } = window.articleMetadata;
   const kinds = { article: '文章库', photos: '图文库', video: '视频库' };
   const modes = { library: '素材库', send: '新建发布', calendar:'发布日历', history: '发布记录' };
   const steps = ['选素材', '平台与账号', '必填信息', '发布排期', '核对任务'];
@@ -38,7 +38,7 @@ window.createStudioController = ({ api, notify, action }) => {
   const check = (key, label, on) => `<label class="qs-flag"><input type="checkbox" id="qs-${key}" ${on ? 'checked' : ''}>${label}</label>`;
   const logo = '<span class="qs-platform"><img alt="" src="../assets/platforms/baijiahao.png">百家号</span>';
   const badge = (key, cover) => `<span class="qs-badge">${cover ? thumb(cover) : icon(key)}</span>`;
-  const thumb = id => `<img class="qs-cover-view" data-thumb="${esc(id)}" alt="封面">`;
+  const thumb = id => `<img class="qs-cover-view" draggable="false" data-thumb="${esc(id)}" alt="封面">`;
   const status = (s, cls = '') => `<span class="qs-status ${cls}">${esc(s)}</span>`;
   const date = time => new Date(time).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
   const option = (id, text, current) => `<option value="${esc(id)}" ${id === current ? 'selected' : ''}>${esc(text)}</option>`;
@@ -55,7 +55,10 @@ window.createStudioController = ({ api, notify, action }) => {
   let library = new Map(), accounts = new Map(), rows = [], filtered = [];
   const picks = { article: new Set(), photos: new Set(), video: new Set() };
   const targets = new Set(), edits = new Map();
-  let spread = 'round', overrides = {}, fallbackCover = '', addTopics = false, preview;
+  let spread = 'round', overrides = {}, addTopics = false, preview;
+  const preflight=window.qiyePreflight;
+  const covers=window.createCoverTools({root,esc,btn,attr,link,sub,thumb,row,request,guarded,commit:changePool});
+  let common=covers.fresh(), issueFilter='', skipped=new Set();
   let batch = '', modal, importKind, coverTarget, outstanding = 0;
   const chosen = () => step === 1 && mode === 'send' ? targets : picks[kind];
   const selectedArticles = () => [...picks.article].map(id => library.get(id));
@@ -92,10 +95,10 @@ window.createStudioController = ({ api, notify, action }) => {
     try { await fn(); } catch (err) { errorMessage(err); }
     finally { busy = false; root.removeAttribute('aria-busy'); }
   }
-  function resetSearch() { query = ''; only = false; page = 0; folder = ''; }
+  function resetSearch() { query = ''; issueFilter=''; only = false; page = 0; folder = ''; }
   function resetBatch() {
     panel.reset();
-    targets.clear(); edits.clear(); overrides = {}; fallbackCover = ''; addTopics = false; spread = 'round'; preview = null;
+    targets.clear(); edits.clear(); overrides = {}; common=covers.fresh(); skipped.clear(); addTopics = false; spread = 'round'; preview = null;
   }
   function updateCount(batches) {
     outstanding = batches.reduce((sum,b) => sum + b.total - b.sent - b.cancelled, 0);
@@ -142,7 +145,7 @@ window.createStudioController = ({ api, notify, action }) => {
     else if (step === 2) informationPage();
     else if (step === 3) {
       const ids=[...targets];
-      panel.render(selectedArticles().flatMap(({id},i)=>(spread==='all' ? ids : [overrides[id] || ids[i%ids.length]])
+      panel.render(included().flatMap(({id},i)=>(spread==='all' ? ids : [overrides[id] || ids[i%ids.length]])
         .map(profileId=>({profileId,mediaId:id}))),spread);
     } else reviewPage();
     loadThumbnails();
@@ -215,34 +218,65 @@ window.createStudioController = ({ api, notify, action }) => {
       btn('back','上一步') + primary('information','检查必填信息' + icon('go'), !targets.size));
   }
 
-  function informationPage() {
-    const articles = selectedArticles().map(x => {
-      const edit = edits.get(x.id);
-      const draft = edit ? { ...x, ...edit, characters: edit.body.length, headingCount:edit.headings.length } : x;
-      const problem = draft.title.length < 2 || draft.title.length > TITLE_LIMIT ? '标题需 2–30 字' :
-        !draft.characters || draft.characters > BODY_LIMIT ? '请检查正文长度' : '';
-      return { ...draft, problem };
+  // Allocate before filtering and paging. Unchecking an exception or moving
+  // a scheduled task must not advance the shared picture for another article.
+  function preparedArticles() {
+    const items=selectedArticles().map(x=>{
+      const edit=edits.get(x.id);
+      return edit ? {...x,...edit,coverMissing:edit.cover===x.cover && x.coverMissing,headingCount:edit.headings?.length ?? x.headingCount} : x;
     });
-    const missing = articles.filter(x => x.problem).length;
-    const bare = articles.filter(x => !x.cover).length;
-    get('head').innerHTML = pad('<div><h2>核对百家号文章信息</h2>' + sub('标题 2–30 字，正文含话题最多 40,000 字。保留换行和 H1–H6 标题。') + '</div>' +
-      status(missing ? missing + ' 篇需修改' : '标题和正文已填写', missing ? 'qs-problem' : '')) +
-      `<div class="qs-rule"><div class="qs-summary"><div><strong>批量封面</strong>${sub('仅用于 ' + bare + ' 篇未指定封面的文章，不改变素材库。')}</div>
-        ${row((fallbackCover ? thumb(fallbackCover) + link('clear-default','移除') : '') + btn('cover-default', fallbackCover ? '更换封面' : '选择共用封面'))}</div>
-        ${check('topics','在正文末尾追加已识别的 #话题# 文本（可选）',addTopics)}
-        ${bare && !fallbackCover ? sub('百家号页面如仅提供「单图 / 三图」，请先选择共用封面或逐篇配图。未配图的任务仅能在支持无图的账号执行。') : ''}</div>`;
-    get('filters').innerHTML = `<div class="qs-row qs-tools">${search('搜索标题、话题或编号')}${check('only','只看需修改',only)}</div>`;
-    paginate(articles.filter(x => (!only || x.problem) && matches(x.id, x.title, ...x.topics)), x =>
-      `<div class="qs-entry"><div class="qs-item">${badge('article', x.cover || fallbackCover)}
-        <span class="qs-copy"><span class="qs-name">${esc(x.title)}</span>${sub([x.characters + ' 字' + structure(x.headingCount), x.cover ? '独立封面' : fallbackCover ? '共用封面' : '无封面', ...x.topics.map(t => '#' + t)].join(' · '))}</span></div>
-        ${status(x.problem || (edits.has(x.id) ? '本批已调整' : '沿用素材'), x.problem ? 'qs-problem' : '')}${link('tune','调整',x.id)}</div>`,
-      empty('没有匹配的稿件', '', link('reset', '清空筛选')));
-    footer('共 ' + count(articles.length) + ' 篇 · ' + count(targets.size) + ' 个账号', btn('back','上一步') + primary('timeline','发布排期' + icon('go'), !!missing));
+    const ids=[...targets];
+    return covers.allocate(items,common).map((draft,i)=>{
+      const audience=spread==='all'?ids:[overrides[draft.id]||ids[i%ids.length]];
+      const required=audience.some(id=>accounts.get(id)?.requiresCover);
+      const check=preflight.inspect(draft,{addTopics,required});
+      return {...draft,...check};
+    });
+  }
+  const included=()=>preparedArticles().filter(x=>!skipped.has(x.id));
+  const issueTags=issues=>'<div class="cv-issues">'+issues.map(x=>status(x.label,x.warning?'qs-problem':'cv-error')).join('')+'</div>';
+  function informationPage() {
+    const articles=preparedArticles();
+    const counts={all:0,issues:0,title:0,body:0,cover:0};
+    for (const x of articles) {
+      if (x.issues.length) counts.all++;
+      counts.issues+=x.issues.length;
+      for (const type of new Set(x.issues.map(i=>i.type))) counts[type]++;
+    }
+    const clean=articles.length-counts.all;
+    const blocked=articles.filter(x=>x.blocked).length;
+    const filters=[['','全部文章',articles.length],['all','只看异常',counts.all],['title','标题',counts.title],
+      ['body','正文',counts.body],['cover','封面',counts.cover]];
+    get('head').innerHTML=pad('<div><h2>核对百家号文章信息</h2>'+
+      sub('标题 2–64 字，正文含话题最多 40,000 字。保留正文换行和 H1–H6 标题。')+'</div>'+
+      row(status(clean+' 篇通过')+status(counts.all+' 篇需核对 · '+counts.issues+' 项问题',counts.all?'qs-problem':'qs-muted'))) +
+      '<div class="qs-rule">'+covers.render(common,articles)+
+      check('topics','在正文末尾追加已识别的 #话题# 文本（可选）',addTopics)+
+      (counts.cover ? sub('缺图时仅支持无图发布的账号可继续。若平台要求封面，该账号将暂停并提示补图。'):'')+'</div>';
+    get('filters').innerHTML=`<div class="qs-row qs-tools">${search('搜索标题、话题或编号')}
+      ${row(filters.map(([key,name,n])=>btn('info-filter',name+' '+n,'cv-filter',
+        attr(key)+' aria-pressed="'+(key===issueFilter)+'"')).join(''))}</div>`;
+    const visible=articles.filter(x=>(!issueFilter || x.issues.some(t=>issueFilter==='all'||t.type===issueFilter)) &&
+      matches(x.id,x.title,...x.topics));
+    paginate(visible,x=>{
+      const picture=x.coverMissing?'图片已失效':!x.cover?'未配图':x.slot==null?'独立封面':'批量封面 '+covers.number(x.slot);
+      const meta=[x.titleSize+'/64 字',x.size+' 字正文'+structure(x.headingCount),picture,...x.topics.map(t=>'#'+t)];
+      return `<div class="qs-entry cv-article">
+        <div class="qs-item">${badge('article',x.coverMissing?'':x.cover)}
+        <div class="qs-copy"><span class="qs-name">${esc(x.title)}</span>${sub(meta.join(' · '))}
+        ${x.issues.length ? issueTags(x.issues):''}</div></div>
+        ${x.issues.length?'':status(edits.has(x.id)?'已调整 · 通过':'校验通过')}
+        <div class="qs-actions">${x.issues.some(t=>t.type==='cover')?link('cover-one','补封面',x.id):''}${link('tune','调整',x.id)}</div></div>`;
+    },empty('没有符合条件的文章','可以切换异常类型或清空搜索条件。',link('reset','显示全部')));
+    const hint=blocked?blocked+' 篇需先修改':counts.all?'可继续核对未配图文章':'全部文章已通过检查';
+    footer('共 '+count(articles.length)+' 篇 · '+targets.size+' 个账号'+sub(hint),btn('back','上一步')+
+      (counts.all && clean?btn('timeline-clean','仅排期通过项 '+clean+' 篇'):'')+
+      primary('timeline','发布排期'+icon('go'),!!blocked||!articles.length));
   }
   async function makePreview(keepFilter = false) {
     const input = {
-      articles: selectedArticles().map(({ id, revision }) => ({ id, revision, edit: edits.get(id) })),
-      accounts: [...targets], mode: spread, overrides, addTopics, fallbackCover, schedule:panel.current()
+      articles: included().map(({ id, revision,cover,slot }) => ({ id,revision,edit:edits.get(id),batchCover:slot==null?'':cover })),
+      accounts: [...targets], mode: spread, overrides, addTopics, schedule:panel.current()
     };
     preview = await request('preview', input);
     if (keepFilter) draw();
@@ -256,29 +290,41 @@ window.createStudioController = ({ api, notify, action }) => {
     const timed = tasks[0]?.scheduledAt != null;
     const issues = tasks.filter(x=>x.issue).length;
     const bare = tasks.filter(x => !x.cover).length;
+    const required = tasks.filter(x=>x.requiresCover).length;
+    const pictures=byId(included());
     const assignment = targets.size > 1 ? `<select id="qs-spread" aria-label="分配方式">
        ${option('round','账号轮流发 · 每篇一次',spread)}${option('all','每个账号都发全部文章',spread)}</select>` : logo;
     const detail = spread === 'all' ? '每个账号都会发布相同的一组文章。请确认平台允许重复分发。' :
       '每篇仅投一个账号。可为单篇更换账号。' + (targets.size > used ? '另有 ' + (targets.size - used) + ' 个账号未分配到文章。' : '');
     get('head').innerHTML = pad('<div><h2>'+(timed?'核对平台定时 · 北京时间':'核对任务')+'</h2>' + sub(detail) + '</div>' + assignment) +
-      (bare ? '<div class="qs-rule"><div class="qs-summary">' + sub(bare + ' 条未配封面，账号仅支持单图或三图时会暂停。') +
-        btn('cover-default','选择共用封面') + '</div></div>' : '') +
-      (duplicates ? note(duplicates + ' 条任务在同一环境已有记录。请更换账号或返回移除重复素材。') : '') +
+      (skipped.size?note('本次只排期校验通过的文章，已跳过 '+skipped.size+' 篇。'):'')+
+      (bare||common.files.length?'<div class="qs-rule">'+
+        (bare?sub(bare+' 条未配封面。'+(required?required+' 条需补图。':'账号仅支持单图或三图时会暂停。')):'')+
+        (common.files.length?'<details class="cv-review"><summary>管理批量封面 · '+common.files.length+' 张</summary>':'')+
+        covers.render(common,[...pictures.values()],'review')+(common.files.length?'</details>':'')+'</div>':'')+
+      (duplicates ? note(duplicates + ' 条任务与同一账号的其他稿件重复。请更换账号或返回移除重复素材。') : '') +
       (issues ? note(issues+' 条时间需调整。请修改标记项或重新排期，平台定时需提前 1 小时至 7 天。'):'');
-    get('filters').innerHTML = `<div class="qs-row qs-tools">${search('搜索文章、账号或编号')}${timed?panel.review(tasks):''}${check('only',timed?'只看异常':'只看重复',only)}</div>`;
-    const visible=tasks.filter(t => (!only || t.duplicate || t.issue) && matches(t.mediaId, t.title, t.profileName, t.profileId));
+    get('filters').innerHTML = `<div class="qs-row qs-tools">${search('搜索文章、账号或编号')}${timed?panel.review(tasks):''}${check('only','只看异常',only)}</div>`;
+    const visible=tasks.filter(t => (!only || t.duplicate || t.issue || !t.cover) && matches(t.mediaId, t.title, t.profileName, t.profileId));
     let previous='';
     paginate(timed ? panel.filter(visible) : visible, t => {
       const r=timed ? panel.reviewRow(t,previous) : {};
       previous=r.d;
-      return `${r.heading||''}<div class="qs-entry">${r.tick||''}<div class="qs-item">${timed?'':badge('article')}<div class="qs-copy"><span class="qs-name">${esc(t.title)}</span>
-        ${sub(t.size + ' 字' + structure(t.headingCount) + ' · ' + (t.cover ? '单图' : '无图') + ' · 百家号 → ' + t.profileName + ' · ' + t.profileId.slice(0,8))}</div></div>
-        ${t.issue ? status(t.issue,'qs-problem') : t.duplicate ? status('已有任务','qs-problem') : ''}<div class="qs-actions">${r.actions||''}${link('inspect','看全文',t.mediaId)}
+      const problems=[];
+      if (t.duplicate) problems.push({label:'重复任务'});
+      if (t.issue) for (const label of t.issue.split(' · ')) problems.push({label});
+      if (!t.cover) problems.push({label:t.requiresCover?'需要补图':'缺少封面',warning:!t.requiresCover});
+      const slot=pictures.get(t.mediaId)?.slot;
+      const picture=slot!=null?'单图 · 批量封面 '+covers.number(slot):t.cover?'独立单图':'无图';
+      return `${r.heading||''}<div class="qs-entry cv-article">${r.tick||''}<div class="qs-item">${badge('article',t.coverId)}<div class="qs-copy"><span class="qs-name">${esc(t.title)}</span>
+        ${sub(t.size + ' 字' + structure(t.headingCount) + ' · ' + picture + ' · 百家号 → ' + t.profileName + ' · ' + t.profileId.slice(0,8))}
+        ${problems.length?issueTags(problems):''}</div></div>
+        <div class="qs-actions">${r.actions||''}${link('inspect','看全文',t.mediaId)}
         ${spread === 'round' && targets.size > 1 ? link('assign','改账号',t.mediaId) : ''}</div></div>`;},
       empty('没有匹配的任务', '', link('reset','清空筛选')));
     if (timed) get('list').insertAdjacentHTML('afterbegin',panel.selection());
     footer('共 ' + count(total) + ' 条任务 · ' + used + ' 个账号' + sub(timed?'勾选只用于调时。确认后立即向百家号设置整批定时。':'确认后立即按整批执行，包含其他页和筛选外的任务。'),
-      btn('back','上一步') + primary('confirm',icon('send') + (timed?'确认平台定时 ':'确认并自动发布 ') + total + ' 条',!!duplicates||!!issues));
+      btn('back','上一步') + primary('confirm',icon('send') + (timed?'确认平台定时 ':'确认并自动发布 ') + total + ' 条',!!duplicates||!!issues||!!required));
   }
 
   const jobNames = { queued:'等待中', preparing:'准备中', submitting:'提交中', submitted:'已提交', verify:'待核实', blocked:'待处理', cancelled:'已取消' };
@@ -450,11 +496,11 @@ window.createStudioController = ({ api, notify, action }) => {
     const x = tune ? { ...original, ...edits.get(id) } : original;
     const article = x.kind === 'article';
     const field = (key, label, value, placeholder, max, full = false) => `<label class="qs-field ${full ? 'qs-full' : ''}">
-      ${label}<input id="qs-${key}" value="${esc(value)}" placeholder="${esc(placeholder)}" maxlength="${max}"></label>`;
+      ${article && key==='title-input'?'<span class="qs-summary">标题 <span id="qs-title-count" class="cv-count"></span></span>':label}<input id="qs-${key}" value="${esc(value)}" placeholder="${esc(placeholder)}" maxlength="${max}"></label>`;
     const files = x.files.map((f, i) => `<div class="qs-summary"><small>${esc(f.path)}</small>
       ${id ? link('reveal','显示文件',i) : ''}</div>`).join('');
     const title = tune ? '仅调整本批文章' : id ? '编辑素材' : article ? '写文章' : '添加图文';
-    const fields = field('title-input','标题',x.title,article && !id ? '留空自动提取' : '输入标题',500,tune) +
+    const fields = field('title-input','标题',x.title,article && !id ? '留空自动提取' : '输入标题',article?150000:500,tune) +
       (tune ? '' : field('folder','素材分组',x.folder,'未分组',50)) +
       (article ? articleEditor(x) : `<label class="qs-field qs-full">${x.kind === 'photos' ? '配文' : '视频描述'}
         <textarea id="qs-body" rows="8" maxlength="150000" placeholder="选填">${esc(x.body)}</textarea></label>`) +
@@ -466,6 +512,15 @@ window.createStudioController = ({ api, notify, action }) => {
       btn('dismiss','取消') + primary('save',tune ? '保存本次调整' : '保存到素材库'), { item: x, tune });
     if (article) {
       coverControl();
+      const updateSize=()=>{
+        const n=titleLength(get('title-input').value);
+        const counter=get('title-count');
+        const invalid=n<2 || n>TITLE_LIMIT;
+        counter.classList.toggle('cv-error',invalid && (n>0 || !!id));
+        counter.textContent=n+' / '+TITLE_LIMIT+(invalid && (n>0 || !!id)?' · 发布前请调整':'');
+      };
+      get('title-input').addEventListener('input',updateSize);
+      updateSize();
       get('body').addEventListener('selectionchange',currentLevel);
       currentLevel();
     }
@@ -499,34 +554,44 @@ window.createStudioController = ({ api, notify, action }) => {
     const kind = importKind;
     const items = [];
     let objects = false, deep = false;
+    const failures=[], attention=[];
     if (kind === 'article') {
-      if (files.some(f => /\.doc$/i.test(f.name))) throw new Error('请用 Word 或 WPS 将旧版 .doc 文档另存为 .docx 后导入。');
-      if (files.some(f => f.size > (/\.docx$/i.test(f.name) ? 20 : 2) * 1024 * 1024 || !/\.(docx|txt|md|markdown)$/i.test(f.name)) ||
-        files.reduce((sum,f) => sum + f.size,0) > 64 * 1024 * 1024) throw new Error('每个 Word（.docx）文件最大 20 MB，TXT 或 Markdown 最大 2 MB，每批最多 64 MB。');
-      let total = 0;
+      let total=0, fileSize=0;
       for (const file of files) {
-        const buf = await file.arrayBuffer();
-        const bytes = new Uint8Array(buf);
-        let article;
-        if (/\.docx$/i.test(file.name)) {
-          try { article = await request('word',{filename:file.name,bytes}); }
-          catch (error) {
-            const why = error.message.replace(/^Error invoking remote method .*?: (?:Error: )?/, '');
-            throw new Error(file.name + ' 导入失败，本批未导入。' + why);
+        try {
+          const word=/\.docx$/i.test(file.name);
+          if (/\.doc$/i.test(file.name)) throw new Error('请先将旧版 .doc 另存为 .docx。');
+          if (!word && !/\.(txt|md|markdown)$/i.test(file.name)) throw new Error('不支持该文件格式。');
+          if (file.size>(word?20:2)*1024*1024) throw new Error(word?'Word 文件最大 20 MB。':'文本文件最大 2 MB。');
+          if (fileSize+file.size>64*1024*1024) throw new Error('超过本批 64 MB 限制，请另行导入。');
+          fileSize+=file.size;
+          const buf=await file.arrayBuffer(), bytes=new Uint8Array(buf);
+          let article;
+          if (word) article=await request('word',{filename:file.name,bytes});
+          else {
+            const charset = bytes[0]===255 && bytes[1]===254?'utf-16le':bytes[0]===254 && bytes[1]===255?'utf-16be':'utf-8';
+            let source;
+            try { source=new TextDecoder(charset,{fatal:true}).decode(buf); }
+            catch { source=new TextDecoder('gb18030',{fatal:true}).decode(buf); }
+            article=analyzeArticle(source,{filename:file.name});
+          }
+          if (!article.title?.trim() || article.title.length>150000 || /[\r\n\0]/.test(article.title)) throw new Error('未找到可用的单行标题。');
+          if (!article.body?.trim() || article.body.includes('\0')) throw new Error('没有可用正文。');
+          if (article.body.length>150000 || (article.headings?.length||0)>10000) throw new Error('正文或标题层级过多，请拆分文档。');
+          const size=article.body.length+article.title.length+(article.headings?.length||0)*24;
+          if (total+size>64000000) throw new Error('解压后内容总量超限，请另行导入。');
+          total+=size;
+          const check=preflight.inspect(article);
+          if (check.blocked) {
+            const details=check.issues.filter(i=>!i.warning).map(i=>i.label).join('、');
+            attention.push([file.name,details+(word && check.titleSize>TITLE_LIMIT?'。已保留正文中的首段，请核对后编辑。':'')]);
           }
           objects ||= article.objects;
           deep ||= article.deep;
-        } else {
-          const charset = bytes[0] === 255 && bytes[1] === 254 ? 'utf-16le' : bytes[0] === 254 && bytes[1] === 255 ? 'utf-16be' : 'utf-8';
-          let source;
-          try { source = new TextDecoder(charset,{fatal:true}).decode(buf); }
-          catch { source = new TextDecoder('gb18030',{fatal:true}).decode(buf); }
-          article = analyzeArticle(source, { filename: file.name });
+          items.push({...article,kind,folder:group});
+        } catch (err) {
+          failures.push([file.name,err.message.replace(/^Error invoking remote method .*?: (?:Error: )?/,'')]);
         }
-        if (!article.body || article.body.includes('\0')) throw new Error(file.name + ' 没有可用正文，本批未导入。');
-        total += article.body.length + (article.headings?.length || 0)*24;
-        if (total > 64000000) throw new Error('解压后的文章内容过多，请分批导入。');
-        items.push({ ...article, kind, folder: group });
       }
     } else {
       const media = files.sort((a,b) => a.name.localeCompare(b.name,'zh-CN',{numeric:true})).map(f => {
@@ -542,7 +607,7 @@ window.createStudioController = ({ api, notify, action }) => {
       }
       items.push(...media.map((_, i) => item(i)));
     }
-    const ids = await request('save',items);
+    const ids = items.length ? await request('save',items) : [];
     if (mode === 'send' && kind === 'article') ids.forEach(id => picks.article.add(id));
     await refresh();
     resetSearch();
@@ -552,7 +617,14 @@ window.createStudioController = ({ api, notify, action }) => {
       get('alert').hidden = false;
       get('alert').textContent = warnings.join('') + '请在发布前预览排版。';
     }
-    notify('已导入 ' + ids.length + ' 条素材。' + warnings.join(''));
+    if (failures.length || attention.length) {
+      const section=(label,list)=>list.length?'<div class="qs-full cv-report"><h3>'+label+' · '+list.length+' 份</h3>'+
+        list.map(([name,why])=>'<div><strong>'+esc(name)+'</strong>'+sub(why)+'</div>').join('')+'</div>':'';
+      openModal('已导入 '+ids.length+' 份，未导入 '+failures.length+' 份',
+        section('未导入',failures)+section('已入库，发布前需调整',attention)+
+        (warnings.length?'<div class="qs-full">'+sub(warnings.join(''))+'</div>':''),
+        primary('dismiss','知道了'));
+    } else notify('已导入 ' + ids.length + ' 条素材。' + warnings.join(''));
   }
 
   function options(text = '') {
@@ -601,24 +673,77 @@ window.createStudioController = ({ api, notify, action }) => {
     if (mode==='calendar') draw();
     else await history();
   }
+  function repairView() {
+    const {plan,pool}=modal;
+    const all=!!get('repair-all')?.checked;
+    const articles=all?plan.articles:[{title:plan.title,id:plan.mediaId}];
+    const allocated=covers.allocate(articles,pool);
+    const ready=allocated.every(x=>x.cover);
+    const pages=Math.ceil(allocated.length/pageSize);
+    const current=modal.coverPage=Math.min(modal.coverPage||0,pages-1);
+    const visible=allocated.slice(current*pageSize,(current+1)*pageSize);
+    const controls=pages<=1?'':row(btn('repair-page','上一页','button-secondary',attr(current-1)+(current?'':' disabled'))+
+      sub((current+1)+' / '+pages)+btn('repair-page','下一页','button-secondary',attr(current+1)+(current+1<pages?'':' disabled')));
+    get('repair-cover').innerHTML=covers.render(pool,allocated,'repair')+
+      (pool.files.length?'<div class="cv-preview">'+visible.map(x=>`<div class="qs-item">
+        ${badge('article',x.cover)}<div class="qs-copy">${esc(x.title)}${sub(x.cover?'封面 '+covers.number(x.slot):'待补图')}</div></div>`).join('')+'</div>'+controls:'');
+    dialog.querySelector('[data-do=apply-cover]').disabled=!ready;
+    loadThumbnails();
+  }
   async function repairCover(id) {
-    const plan = await request('coverPlan',{batch,id:Number(id)});
+    const plan=await request('coverPlan',{batch,id:Number(id)});
     openModal('补充发布封面',
-      '<div class="qs-full qs-copy"><strong>' + esc(plan.title) + '</strong>' + sub('百家号 · ' + plan.profileName + ' · ' + plan.profileId.slice(0,8)) + '</div>' +
-      '<div class="qs-full qs-row" id="qs-repair-cover">' + btn('cover-repair','选择封面') + '<small>JPG 或 PNG，最大 5 MB</small></div>' +
-      (plan.total > 1 ? '<div class="qs-full">' + check('repair-all','本批 ' + plan.accounts + ' 个账号的 ' + plan.total + ' 条任务共用此图',false) +
-        sub('包括本条、其他缺封面任务和未配图的排队任务。已有封面、其他异常及已提交的任务保持不变。') + '</div>' : '') +
-      '<div class="qs-full">' + sub(plan.paused ? '批次已暂停。补图后点「继续执行」才会发布。' :
-        '确认后自动重试所选任务，并继续执行该账号的队列。') + '</div>',
-      btn('dismiss','取消') + primary('apply-cover',plan.paused ? '确认补图并排队' : '确认补图并重试',true), {plan});
+      '<div class="qs-full qs-copy"><strong>'+esc(plan.title)+'</strong>'+sub('百家号 · '+plan.profileName+' · '+plan.profileId.slice(0,8))+'</div>'+
+      (plan.total>1?'<div class="qs-full">'+check('repair-all','批量补图 · 本批 '+plan.articles.length+' 篇文章，共 '+plan.total+' 条任务',false)+
+        sub('按原选文顺序分配。同篇多账号使用同一张图，保留已有封面，跳过其他异常和已提交的任务。')+'</div>':'')+
+      '<div class="qs-full" id="qs-repair-cover"></div>'+
+      '<div class="qs-full">'+sub(plan.paused?'批次已暂停。补图后点「继续执行」才会发布。':'确认后自动重试所选任务，并继续执行该账号的队列。')+'</div>',
+      btn('dismiss','取消')+primary('apply-cover',plan.paused?'确认补图并排队':'确认补图并重试',true),{plan,pool:covers.fresh()});
+    repairView();
   }
   async function applyCover() {
-    const {plan,cover} = modal;
-    const all = !!get('repair-all')?.checked;
-    await request('control',{action:'add-cover',batch:plan.batch,id:plan.id,token:all ? plan.token : plan.singleToken,cover,all});
+    const {plan,pool}=modal;
+    const all=!!get('repair-all')?.checked;
+    await request('control',{action:'add-cover',batch:plan.batch,id:plan.id,token:all?plan.token:plan.singleToken,
+      coverSet:covers.pack(pool),all});
     dialog.close();
-    notify('已为 ' + (all ? plan.total : 1) + ' 条任务补图。' + (plan.paused ? '请点「继续执行」恢复队列。' : '已加入发布队列。'));
+    notify('已为 '+(all?plan.total:1)+' 条任务补图。'+(plan.paused?'请点「继续执行」恢复队列。':'已加入发布队列。'));
     await history();
+  }
+  async function changePool(transform) {
+    const repair=dialog.open && modal?.plan;
+    const original=repair?modal.pool:common;
+    const container=repair?get('repair-cover'):get('head');
+    const scroll=container.querySelector('.cv-images')?.scrollTop||0;
+    const next=await transform(original);
+    if (repair) {
+      if (!dialog.open || modal?.plan!==repair) return;
+      modal.pool=next;
+      repairView();
+    } else {
+      common=next;
+      if (step===4) {
+        try { await makePreview(true); }
+        catch (error) { common=original; throw error; }
+        const details=container.querySelector('.cv-review');
+        if (details) details.open=true;
+      } else draw();
+    }
+    const strip=container.querySelector('.cv-images');
+    if (strip) strip.scrollTop=scroll;
+  }
+  async function selectCovers(files) {
+    if (!files.length || !coverTarget) return;
+    const {key,id}=coverTarget;
+    coverTarget=null;
+    if (key==='cover-item' || key==='cover-one') {
+      const [pic]=await covers.upload(files);
+      if (key==='cover-item') {modal.item.cover=pic.id;coverControl();return;}
+      edits.set(id,{...edits.get(id),cover:pic.id});
+      draw();
+      return;
+    }
+    await changePool(pool=>covers.add(pool,files,key==='cv-replace'?id:null));
   }
   async function click(key, id) {
     if (key.startsWith('cal-')) { panel.calendarAction(key,id); page=0; draw(); return; }
@@ -698,13 +823,17 @@ window.createStudioController = ({ api, notify, action }) => {
         break;
       case 'repair': return repairCover(id);
       case 'apply-cover': return applyCover();
-      case 'cover-item': case 'cover-default': case 'cover-repair':
-        coverTarget = key;
+      case 'repair-page': modal.coverPage=Number(id); return repairView();
+      case 'cv-remove': case 'cv-sort': case 'cv-mode': case 'cv-clear':
+        return changePool(pool=>covers.modify(pool,key,id));
+      case 'cover-item': case 'cover-one': case 'cover-default': case 'cover-repair': case 'cv-more': case 'cv-replace':
+        coverTarget = {key,id};
+        get('cover').multiple = !['cover-item','cover-one','cv-replace'].includes(key);
         get('cover').value = '';
         get('cover').click();
         break;
       case 'erase-cover': modal.item.cover = ''; coverControl(); break;
-      case 'clear-default': fallbackCover = ''; draw(); break;
+      case 'info-filter': issueFilter=id; page=0; draw(); break;
       case 'reveal': return request('reveal', { id:modal.item.id, index:Number(id) });
       case 'dismiss': dialog.close(); break;
       case 'save': return saveEdit();
@@ -742,7 +871,14 @@ window.createStudioController = ({ api, notify, action }) => {
       case 'environments': return action('showOverview','environment');
       case 'accounts': await refresh(); if (picks.article.size) show('send',1); break;
       case 'information': show('send',2); break;
-      case 'timeline': await panel.refresh(); show('send',3); break;
+      case 'timeline-clean': case 'timeline': {
+        const all=preparedArticles();
+        const clean=key==='timeline-clean';
+        if (!all.length || !clean && all.some(x=>x.blocked)) return;
+        skipped=new Set(clean?all.filter(x=>x.issues.length).map(x=>x.id):[]);
+        if (skipped.size===all.length) return;
+        await panel.refresh(); show('send',3); break;
+      }
       case 'back': show('send',step - 1); break;
       case 'review': return makePreview();
       case 'inspect': {
@@ -768,9 +904,13 @@ window.createStudioController = ({ api, notify, action }) => {
         break;
       }
       case 'confirm':
-        if (step !== 4 || mode !== 'send' || !preview || preview.tasks.some(t => t.duplicate || t.issue)) break;
+        if (step !== 4 || mode !== 'send' || !preview || preview.tasks.some(t => t.duplicate || t.issue || t.requiresCover)) break;
         batch = await request('confirm', preview.id);
-        picks.article.clear(); resetBatch();
+        for (const id of picks.article) if (!skipped.has(id)) picks.article.delete(id);
+        { const pending=[...edits].filter(([id])=>skipped.has(id));
+          resetBatch();
+          for (const [id,value] of pending) edits.set(id,value);
+        }
         get('filters').innerHTML = get('head').innerHTML = get('foot').innerHTML = '';
         get('list').innerHTML = empty('正在读取任务进度…');
         show('history');
@@ -843,28 +983,8 @@ window.createStudioController = ({ api, notify, action }) => {
         case 'qs-page': for (const x of rows) setPicked(x.id, field.checked); break;
         case 'qs-folder-filter': folder = field.value; page = 0; break;
         case 'qs-import': return importFiles([...field.files]);
-        case 'qs-cover': {
-          const file = field.files[0];
-          if (!file) return;
-          if (file.size > 5242880 || !['image/jpeg','image/png'].includes(file.type)) throw new Error('请使用 5 MB 以内的 JPG 或 PNG 封面。');
-          const id = await request('cover',new Uint8Array(await file.arrayBuffer()));
-          if (coverTarget === 'cover-item') { modal.item.cover = id; coverControl(); return; }
-          if (coverTarget === 'cover-repair') {
-            if (!dialog.open || !modal.plan) return;
-            modal.cover = id;
-            get('repair-cover').innerHTML = thumb(id) + btn('cover-repair','更换封面');
-            loadThumbnails();
-            dialog.querySelector('[data-do=apply-cover]').disabled = false;
-            return;
-          }
-          const previous = fallbackCover;
-          fallbackCover = id;
-          if (mode === 'send' && step === 4) {
-            try { return await makePreview(true); }
-            catch (error) { fallbackCover = previous; throw error; }
-          }
-          break;
-        }
+        case 'qs-cover': return selectCovers([...field.files]);
+        case 'qs-repair-all': return repairView();
         case 'qs-topics': addTopics = field.checked; break;
         case 'qs-spread': {
           const previous = spread;

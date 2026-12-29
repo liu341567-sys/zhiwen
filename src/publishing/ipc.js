@@ -41,7 +41,10 @@ function createStudio({ directory, profiles, sessionFor, changed, parent }) {
       await fs.promises.writeFile(result.filePath,JSON.stringify(report,null,2),{encoding:'utf8',mode:0o600});
       return true;
     },
-    accounts: () => profiles().filter(isAccount).map(({ id, name, notes }) => ({ id, name, notes })),
+    accounts: () => {
+      const required=store.requiredCovers();
+      return profiles().filter(isAccount).map(({ id, name, notes }) => ({ id,name,notes,requiresCover:required.has(id) }));
+    },
     read: id => store.read(id),
     word: importWord,
     save: rows => store.save(rows),

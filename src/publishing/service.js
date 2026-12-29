@@ -14,10 +14,10 @@ class Publisher {
     const plan = this.store.plan(input, this.profiles(), true);
     const id = randomUUID();
     this.ticket = { id, input, ...plan };
-    return { id, tasks: plan.tasks.map(({ mediaId, profileId, profileName, duplicate, scheduledAt, issue, timeKey, locked }) => {
+    return { id, tasks: plan.tasks.map(({ mediaId, profileId, profileName, duplicate, scheduledAt, issue, timeKey, locked,coverId,requiresCover,size }) => {
       const draft = plan.drafts.get(mediaId);
       return { mediaId, profileId, profileName, duplicate, title: draft.title, cover: !!draft.cover,
-        size: draft.body.length, headingCount:draft.headings.length, scheduledAt, issue, timeKey, locked };
+        size,coverId,requiresCover, headingCount:draft.headings.length, scheduledAt, issue, timeKey, locked };
     }) };
   }
 

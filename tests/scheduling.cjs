@@ -19,7 +19,7 @@ const picker = `<div class="cheetah-picker"><input placeholder="选择日期" re
   <div class="cheetah-select"><div class="cheetah-select-selector" onclick="openList(this,24,'点')"><span class="cheetah-select-selection-item">0点</span></div></div>
   <div class="cheetah-select"><div class="cheetah-select-selector" onclick="openList(this,60,'分')"><span class="cheetah-select-selection-item">0分</span></div></div>`;
 const html = `<!doctype html><meta charset="utf-8">
-  <div class="input-box"><textarea maxlength="30"></textarea></div>
+  <div class="input-box"><textarea maxlength="64"></textarea></div>
   <div class="edui-editor"><iframe srcdoc="<body class=news-editor-pc contenteditable=true></body>"></iframe></div>
   <label class="cheetah-radio-wrapper"><input type="radio" name="mode" checked>无图</label>
   <div class="editor-component-operator">
@@ -113,7 +113,7 @@ async function run() {
       }
       throw new Error('Queue did not settle');
     };
-    await studio('save',['清晨步道','午间花园','傍晚河畔'].map(title=>({title,body:'排期正文',kind:'article'})));
+    await studio('save',['清晨步道','午间花园','傍晚河畔'.repeat(16)].map(title=>({title,body:'排期正文',kind:'article'})));
     await page.click('#publishing-navigation');
     await press('all');
     await press('accounts');

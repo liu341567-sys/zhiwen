@@ -9,6 +9,8 @@
 3. 只想看定位结果时，点右上角「生成报告」。想记录操作顺序时，点「开始记录」，依次点击标题框、正文区和「选择封面」入口，然后点「停止并预览」。面板挡住控件时可以点「收起」。某个控件找不到就跳过，页面仍能生成报告。
 4. 核对预览，点「导出 JSON」或「复制报告」。可将 JSON 和你看到的报错一起发给排查人员，无需附上账号信息或原稿。退出采集窗口前请导出，关闭窗口或刷新会丢失本次手动记录。
 
+**采集定时弹窗**　从 0.3.45 开始，点「开始记录」，再点编辑页的「定时发布」。弹窗打开后选择日期、小时和分钟，保持弹窗打开，点采集器的「停止并预览」导出 JSON。无需点弹窗里的确认按钮。若弹窗始终没有出现，也可直接导出当时的报告。
+
 **不要在采集时试发。** 采集器不会创建发布任务。栖页采集窗口会拦截已知发布按钮和发布接口，但页面仍会连接百家号，平台可能自动保存输入。不要在同一账号执行发布时编辑或修改草稿。遇到「待核实」先看百家号作品记录，避免重复发送。
 
 ## 失败任务的报告
@@ -28,7 +30,7 @@
 
 ## 独立脚本
 
-使用其他 Chromium 浏览器时，可[下载独立脚本 Qiye-Baijiahao-Collector.user.js](https://raw.githubusercontent.com/liu341567-sys/zhiwen/v0.3.41/userscripts/0.3.41/Qiye-Baijiahao-Collector.user.js)。在支持用户脚本的管理器（例如 Tampermonkey）中导入此文件，或新建脚本后用该文件全文替换模板并保存。打开或刷新[百家号文章编辑页](https://baijiahao.baidu.com/builder/rc/edit?type=news)，按上文第 3、4 步操作。结束后可停用脚本。
+使用其他 Chromium 浏览器时，可[下载独立脚本 Qiye-Baijiahao-Collector.user.js](https://raw.githubusercontent.com/liu341567-sys/zhiwen/v0.3.45/userscripts/0.3.45/Qiye-Baijiahao-Collector.user.js)。在支持用户脚本的管理器（例如 Tampermonkey）中导入此文件，或新建脚本后用该文件全文替换模板并保存。打开或刷新[百家号文章编辑页](https://baijiahao.baidu.com/builder/rc/edit?type=news)，按上文第 3、4 步操作。结束后可停用脚本。
 
 独立版使用当前浏览器的登录状态，不会导入栖页的会话。它只在记录期间尝试拦截已识别的提交操作，无法提供栖页采集窗口的网络拦截。排查栖页内的失败时请优先使用内置入口。
 
@@ -38,6 +40,7 @@
 | --- | --- |
 | `source` | `worker` 是失败时的后台记录，`window` 是栖页手动采集，`userscript` 是独立脚本 |
 | `page.match` | `ready` 仅表示已定位标题和正文。`missing-title` 和 `missing-body` 表示对应控件缺失。`ambiguous-*` 表示候选过多。`inaccessible-frame` 表示正文框架不可访问。`login` 表示需要登录或验证 |
+| `page.scheduleEntries`、`page.scheduleControls`、`page.scheduleMenus` | 定时入口、弹窗控件、当前可见的日期或时间下拉菜单。只记录结构，方便核对脚本定位 |
 | `page.controls`、`page.frames` | 控件类别、受限 CSS 定位符、是否可编辑、框架可访问性、封面模式等。不能安全提取的定位符留空 |
 | `actions` | 后台执行步骤，或手动记录的点击、聚焦、输入及更改类型和相对时间。手动记录最多 2 分钟或 100 步 |
 | `draft`、`suppliedCover` | 后台检查时的标题、正文、已有封面状态，以及本次任务是否配图。`matches` 表示与核对稿相符。其他状态包括空白、空白字符、提示、文字、媒体或链接 |

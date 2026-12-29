@@ -2,7 +2,8 @@
 
 (() => {
   const TOPIC_LIMIT = 5;
-  const TITLE_LIMIT = 30;
+  const TITLE_LIMIT = 64;
+  const titleLength = title => Array.from(title.trim()).length;
   const BODY_LIMIT = 40000;
   const topicKeys = /^(?:topics?|tags?|keywords?|话题|标签|关键词)$/i;
   const titleKeys = /^(?:title|标题)$/i;
@@ -126,7 +127,7 @@
     if (recognized && !titleOverride && !(keepHeadings && first.startsWith('#')) && (!title || clean(recognized[1]) === title)) {
       title ||= clean(recognized[1]);
       lines.shift();
-    } else if (!title && !titleOverride && first && first.length <= TITLE_LIMIT && lines[1]?.trim() === '' &&
+    } else if (!title && !titleOverride && first && titleLength(first) <= TITLE_LIMIT && lines[1]?.trim() === '' &&
         lines.slice(2).some(line => line.trim()) && !/[。！？?!…；;，,.<>#]/.test(first)) {
       title = first;
       lines.shift();
@@ -140,14 +141,14 @@
     }).join('\n').trim();
     if (!title) {
       const firstSentence = content.split(/[。！？!?；;\n]/, 1)[0].replace(/^[#>*\s]+/, '');
-      title = filename.replace(/\.(?:md|markdown|txt)$/i, '') || firstSentence.slice(0, TITLE_LIMIT);
+      title = filename.replace(/\.(?:md|markdown|txt)$/i, '') || firstSentence;
     }
     if (titleOverride !== undefined) title = titleOverride;
     const {body,headings} = parseBody(content);
     return { title, body, ...(headings.length ? {headings} : {}), topics: articleTopics(title,body,topics) };
   }
 
-  const api = { analyzeArticle, normalizeTopics, articleTopics, parseBody, bodySource, TITLE_LIMIT, BODY_LIMIT };
+  const api = { analyzeArticle, normalizeTopics, articleTopics, parseBody, bodySource, titleLength, TITLE_LIMIT, BODY_LIMIT };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else window.articleMetadata = api;
 })();

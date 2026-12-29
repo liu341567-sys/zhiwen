@@ -55,7 +55,7 @@ function mountRecorder(inspector, version, nativeWindow) {
   };
   const body = add(box,'div','body');
   const status = add(body,'div','status');
-  add(body,'div','help','点击标题框、正文区和封面入口即可，无需填写内容。不要点击发布。只记录控件结构和操作类型，最长 2 分钟。');
+  add(body,'div','help','可打开定时弹窗，操作日期和时分。请勿确认发布。仅记录控件结构和操作类型，最长 2 分钟。');
   const log = add(body,'div','log');
   const controls = add(body,'div','controls');
   controls.className = 'row';
@@ -76,7 +76,7 @@ function mountRecorder(inspector, version, nativeWindow) {
   const steps = [];
   const listeners = new Map();
   const signals = new AbortController();
-  const labels = {title:'标题',body:'正文',publish:'发布',cover:'封面',file:'文件选择',button:'按钮',input:'输入框',choice:'选项',confirm:'确认','cover-confirm':'封面确认'};
+  const labels = {'schedule-open':'定时入口','schedule-field':'定时控件','schedule-day':'日期选项','schedule-option':'时间选项',title:'标题',body:'正文',publish:'发布',cover:'封面',file:'文件选择',button:'按钮',input:'输入框',choice:'选项',confirm:'确认','cover-confirm':'封面确认'};
   const events = {click:'点击',focusin:'聚焦',input:'输入',change:'更改'};
   const describePage = page => {
     if (page.match !== 'ready') return page.message;
@@ -91,15 +91,31 @@ function mountRecorder(inspector, version, nativeWindow) {
   };
   function targetOf(node) {
     if (!node?.closest || node === host || node.closest(inspector.sensitive)) return null;
+    const dialog = node.closest(inspector.dialogSelector);
+    const timing = dialog && /定时(发布|发文)/.test(inspector.label(dialog));
+    // Calendar and time menus are often mounted in a portal outside the dialog.
+    if (node.closest('.cheetah-picker-dropdown,.ant-picker-dropdown,.cheetah-select-dropdown,.ant-select-dropdown,[role=listbox]') &&
+        inspector.dialogs().some(m=>/定时(发布|发文)/.test(inspector.label(m)))) {
+      const day = node.closest('[role=gridcell],td,.cheetah-picker-cell,.ant-picker-cell');
+      const option = node.closest('[role=option],li,.cheetah-select-item-option,.ant-select-item-option');
+      if (day || option) return {el:day || option,role:day?'schedule-day':'schedule-option'};
+    }
     const el = node.closest('button,a,[role=button],[role=tab],[role=radio],input,textarea,select,[contenteditable],label,' +
-      '.cheetah-tabs-tab,.cheetah-upload-select,.coverUploaderView .container,#bjhNewsCover span,#bjhNewsCover div,[data-testid=publish-btn]');
+      '.cheetah-tabs-tab,.cheetah-upload-select,.coverUploaderView .container,#bjhNewsCover span,#bjhNewsCover div,[data-testid=publish-btn],[data-testid=schedule-btn],.cheetah-select-selector,.ant-select-selector,' +
+      '.editor-component-operator span,.editor-component-operator div');
     if (!el || el.matches('input[type=hidden]')) return null;
     const frame = el.ownerDocument.defaultView.frameElement;
-    const action = el.matches('button,a,[role=button],[role=tab],label,[role=radio],.cheetah-tabs-tab,.cheetah-upload-select,[data-testid=publish-btn]') ? inspector.label(el) : '';
+    const button = node.closest('button,a,[role=button],[data-testid=publish-btn],[data-testid=schedule-btn]');
+    const action = !button && el.isContentEditable ? '' : inspector.label(button || el);
     let role = 'button';
     if (frame && inspector.trustedFrame(frame)) role = 'body';
-    else if (el.matches('[data-testid=publish-btn],[data-testid=schedule-btn]') ||
-      /^(?:(确认|立即|定时|确认立即)?发布|定时发文)$/.test(action)) role = 'publish';
+    else if (node.closest('[data-testid=publish-btn]')) role='publish';
+    else if (!dialog && /^定时(发布|发文)$/.test(action) && !inspector.dialogs().length &&
+      inspector.scheduleButtons().some(opener=>opener.contains(node))) role='schedule-open';
+    else if (button?.matches('[data-testid=schedule-btn]') ||
+      /^(?:(确认|立即|定时|确认立即|确认定时|确定定时)?发布|定时发文)$/.test(action) ||
+      (timing && button && /^(确认|确定|提交|完成|确认提交|确定发布|设置定时|确认定时)$/.test(action))) role = 'publish';
+    else if (timing && el.matches('input,select,.cheetah-select-selector,.ant-select-selector')) role='schedule-field';
     else if (el.matches('button.cheetah-btn-primary') && inspector.coverConfirmation(el) &&
       el.closest('.cheetah-modal,[role=dialog]')?.querySelector('.cheetah-upload-select,.choose-cover-local-upload')) role = 'cover-confirm';
     else if (/^(确认|确定|完成)$/.test(action)) role = 'confirm';
@@ -130,8 +146,8 @@ function mountRecorder(inspector, version, nativeWindow) {
     if (event.type === 'submit' || targetOf(event.target)?.role === 'publish') {
       event.preventDefault();
       event.stopImmediatePropagation();
+      if (running) { if (event.type==='click') accept(event); finish('submit-blocked'); }
       notice.textContent = '已拦截提交操作，请直接生成报告。';
-      if (running) finish('submit-blocked');
     }
   }
   function syncDocuments() {

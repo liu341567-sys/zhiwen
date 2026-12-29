@@ -69,6 +69,11 @@ test('simultaneous scheduling requires explicit opt-in and never overrides anoth
   assert.match(plan('AA',{...together,cap:1})[1].issue,/上限/);
   const reserved=plan('A',{...rule,cap:1});
   assert.match(plan('A',together,reserved)[0].issue,/已有任务/);
+  for (const task of plan('AA',once,reserved)) {
+    assert.match(task.issue,/已有任务/);
+    assert.match(task.issue,/同账号时间重复/);
+    assert.match(task.issue,/超过账号当日上限/);
+  }
   assert.match(plan('A',{...together,time:'17:35'},reserved)[0].issue,/上限/);
   assert.equal(plan('B',together,reserved)[0].issue,'');
 });

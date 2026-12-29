@@ -82,20 +82,24 @@
       if (t.scheduleCap) group.limit=group.limit ? Math.min(group.limit,t.scheduleCap) : t.scheduleCap;
       return t.profileId+'|'+t.scheduledAt;
     }
+    function report(task,message) {
+      const problems = task.issue ? task.issue.split(' · ') : [];
+      if (!problems.includes(message)) task.issue = [...problems,message].join(' · ');
+    }
     for (const t of reserved) occupied.add(add(t));
     for (const task of tasks) {
       const key = add(task);
       task.issue = problem(task.scheduledAt,now);
-      if (occupied.has(key)) task.issue ||= '与已有任务时间冲突';
+      if (occupied.has(key)) report(task,'与已有任务时间冲突');
       if (same.has(key) && !allowTogether) {
-        task.issue ||= '同账号时间重复';
-        same.get(key).issue ||= '同账号时间重复';
+        report(task,'同账号时间重复');
+        report(same.get(key),'同账号时间重复');
       }
       same.set(key,task);
     }
     for (const t of tasks) {
       const group = days.get(t.profileId+'|'+date(t.scheduledAt));
-      if (group.limit && group.count>group.limit) t.issue ||= '超过账号当日上限 ' + group.limit + ' 条';
+      if (group.limit && group.count>group.limit) report(t,'超过账号当日上限 ' + group.limit + ' 条');
     }
     return tasks;
   }

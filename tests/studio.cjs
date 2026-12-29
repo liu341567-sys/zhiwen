@@ -17,7 +17,7 @@ const profiles = new ProfileStore(directory);
 const accounts = ['百家号甲', '百家号乙'].map(name => profiles.create({ name, platformId: 'baijiahao' }));
 profiles.create({ name:'其他平台', platformId:'zhihu' });
 const fixture = `<!doctype html><meta charset="utf-8">
-  <div class="input-box"><textarea maxlength="30"></textarea></div>
+  <div class="input-box"><textarea maxlength="64"></textarea></div>
   <div class="edui-editor"><iframe srcdoc="<body class=news-editor-pc contenteditable=true></body>"></iframe></div>
   <label class="cheetah-radio-wrapper"><input type="radio" name="mode">单图</label>
   <label class="cheetah-radio-wrapper"><input type="radio" name="mode">无图</label>
@@ -380,9 +380,11 @@ async function run() {
     await press('repair');
     assert.ok(await button('apply-cover').isDisabled());
     assert.ok(!await page.isChecked('#qs-repair-all'));
-    await selectFile('cover-repair',path.join(root,'src/assets/qiye.png'));
-    await page.locator('#qs-repair-cover img').waitFor();
+    await selectFile('cover-repair',[path.join(root,'src/assets/qiye.png'),path.join(root,'src/assets/platforms/baijiahao.png')]);
+    await page.locator('#qs-repair-cover .cv-picture img').nth(1).waitFor();
     await page.check('#qs-repair-all');
+    const repairPictures = await page.locator('#qs-repair-cover .cv-preview img').evaluateAll(nodes=>nodes.map(n=>n.dataset.thumb));
+    assert.equal(new Set(repairPictures).size,2);
     await press('apply-cover');
     await page.locator('#qs-dialog').waitFor({state:'hidden'});
     const fixed = (await studio('jobs',{batch:repair.id})).rows;

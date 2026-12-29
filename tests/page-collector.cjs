@@ -25,6 +25,15 @@ const sample = `<!doctype html><meta charset="UTF-8">
     <div class="cheetah-upload-select"><span><input type="file" hidden></span>点击本地上传</div>
     <button id="cover-save" class="cheetah-btn-primary">确定 (1)</button>
   </div>
+  <div class="editor-component-operator"><button id="timing" data-testid="schedule-btn" onclick="document.getElementById('schedule').hidden=false"><span>定时发布</span></button></div>
+  <div class="cheetah-modal" role="dialog" id="schedule" hidden>定时发文
+    <input id="select-date" type="date"><input type="time">
+    <div class="cheetah-select-selector" onclick="document.querySelector('.cheetah-select-dropdown').hidden=false">选择小时</div>
+    <button id="submit-time" onclick="window.posted=true"><span>定时发布</span></button>
+    <button id="ok-time" onclick="window.posted=true">确定</button>
+    <button id="close-time" onclick="document.getElementById('schedule').hidden=true">取消</button>
+  </div>
+  <div class="cheetah-select-dropdown" hidden><div class="cheetah-select-item-option" onclick="window.picked=true">PRIVATE_OPTION</div></div>
   <button id="submit" data-testid="publish-btn" onclick="window.posted=true">立即发布</button>
   <input type="hidden" name="token" value="PRIVATE_TOKEN">
   <input type="password" hidden value="PRIVATE_PASSWORD">
@@ -111,6 +120,28 @@ async function run() {
     await tools.click('save');
     await until(()=>fs.existsSync(file) && fs.statSync(file).size>20);
     assert.deepEqual(JSON.parse(fs.readFileSync(file,'utf8')),report);
+    await page.evaluate(()=>document.getElementById('cover-choice').hidden=true);
+    for(const recording of [false,true]) {
+      if(recording) await tools.click('record');
+      await page.click('#timing span');
+      assert.ok(await page.isVisible('#schedule'));
+      await page.fill('#select-date','2031-03-21');
+      await page.click('.cheetah-select-selector');
+      await page.click('.cheetah-select-item-option');
+      assert.equal(await page.evaluate(()=>window.picked),true);
+      await page.click('#submit-time span');
+      if (recording) {
+        const captured=await tools.report();
+        assert.equal(captured.endReason,'submit-blocked');
+        assert.ok(captured.actions.some(a=>a.target.role==='schedule-open'));
+        assert.ok(captured.actions.some(a=>a.target.role==='schedule-option'));
+        assert.ok(captured.page.scheduleControls.length>=4);
+        assert.doesNotMatch(JSON.stringify(captured),/2031-03/);
+      }
+      await page.click('#ok-time');
+      await page.click('#close-time');
+      assert.equal(await page.isVisible('#schedule'),false);
+    }
     await page.locator('#submit').click();
     assert.equal(await page.evaluate(()=>Boolean(window.posted)),false);
     assert.equal((await shell.evaluate(()=>window.browserAPI.studio('batches'))).batches.length,0);
@@ -130,6 +161,13 @@ async function run() {
     assert.equal(snapshot.source,'userscript');
     assert.equal(snapshot.page.match,'ready');
     assert.deepEqual(snapshot.actions,[]);
+    await standalone.click('record');
+    await web.click('#timing');
+    assert.ok(await web.isVisible('#schedule'));
+    await web.click('#submit-time');
+    assert.equal(await web.evaluate(()=>!!window.posted),false);
+    assert.equal((await standalone.report()).endReason,'submit-blocked');
+    await web.click('#close-time');
     const inspect = () => web.evaluate('(' + inspectorCode + ').snapshot()');
     const draft = async html => {
       await web.evaluate(value=>{ document.querySelector('iframe').contentDocument.body.innerHTML=value; },html);

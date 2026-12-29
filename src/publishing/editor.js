@@ -12,7 +12,8 @@ function createInspector(finder) {
   const label = el => el.textContent.replace(/\s/g, '');
   const enabled = el => !el.disabled && !el.readOnly && el.getAttribute('aria-disabled') !== 'true' &&
     !el.matches('.cheetah-btn-loading,.cheetah-radio-wrapper-disabled');
-  const dialogs = () => find('.cheetah-modal,[role=dialog]').filter(el => !el.parentElement?.closest('.cheetah-modal,[role=dialog]'));
+  const dialogSelector = '.cheetah-modal,.ant-modal,.modal,[role=alertdialog],[role=dialog],[aria-modal=true],dialog[open]';
+  const dialogs = () => find(dialogSelector).filter(el => !el.parentElement?.closest(dialogSelector));
   const needsLogin = () => !!find('iframe[src*="captcha"],.vcode-dialog,.pass-login-pop,.tang-pass-login,input[type=password],.pass-login-form').length ||
     dialogs().some(d => /登录|验证码|安全验证|身份验证|人机验证/.test(d.textContent));
   const titleZone = '[data-testid="news-title-input"],.client_components_titleInput,.client_pages_edit_components_titleInput,' +
@@ -22,7 +23,7 @@ function createInspector(finder) {
   const editorFrame = 'iframe[id^=ueditor_],iframe[id^=edui],iframe[name^=ueditor_],.edui-editor iframe,.edui-editor-iframeholder iframe';
   const sensitive = 'input[type=password],input[autocomplete=one-time-code],input[autocomplete=current-password],input[autocomplete=new-password],' +
     'input[type=tel],input[type=email],[class*=captcha i],[id*=captcha i],[class*=login i],[id*=login i]';
-  const excluded = '[role=dialog],.cheetah-modal,[role=search],.edui-editor-toolbar,.cheetah-popover,' + sensitive;
+  const excluded = dialogSelector + ',[role=search],.edui-editor-toolbar,.cheetah-popover,' + sensitive;
   const isWritable = el => enabled(el) && (el.isContentEditable || el.matches('textarea,input'));
   const isTitle = el => !!el.closest(titleZone) || el.matches('.input-box textarea,[class*="FeEditorApp"][contenteditable=true]') ||
     ['placeholder','data-placeholder','aria-label'].some(key => /标题/.test(el.getAttribute(key) || ''));
@@ -123,14 +124,15 @@ function createInspector(finder) {
     'article-title article-editor client_components_titleInput client_pages_edit_components_titleInput ' +
     'ProseMirror public-DraftEditor-content FeEditorApp editor-component-operator cheetah-btn cheetah-btn-primary ' +
     'cheetah-radio-wrapper cheetah-modal cheetah-modal-footer cheetah-tabs-tab cheetah-upload-select coverUploaderView ' +
-    'choose-cover-local-upload cheetah-select cheetah-picker cheetah-select-selection-item').split(' '));
+    'choose-cover-local-upload cheetah-select cheetah-picker cheetah-select-selection-item cheetah-select-selector ' +
+    'cheetah-picker-dropdown cheetah-select-dropdown cheetah-select-item-option cheetah-picker-cell cheetah-picker-cell-inner').split(' '));
   const attrs = {
     'data-testid': ['news-title-input','news-content-editor','news-editor','publish-btn','schedule-btn'],
     'data-lexical-editor': ['true'], contenteditable: ['true','plaintext-only'],
     role: ['textbox','button','tab','tabpanel','dialog','radio','checkbox','combobox'],
     type: ['text','file','button','submit','radio','checkbox','date','time','datetime-local']
   };
-  const safeTag = name => /^(html|head|body|main|section|article|div|span|button|input|textarea|select|form|iframe|label|p|a|header|footer|aside|nav|ul|li|i|b|strong|small|img|figure|h[1-6])$/.test(name);
+  const safeTag = name => /^(html|head|body|main|section|article|div|span|button|input|textarea|select|form|iframe|label|p|a|header|footer|aside|nav|ul|li|i|b|strong|small|img|figure|dialog|table|tr|tbody|td|h[1-6])$/.test(name);
   const allowId = name => /^(bjhNewsCover|ueditor_\d{1,2}|edui\d{1,3}_iframe|select-(date|hour|minute))$/.test(name);
   function selector(el) {
     // Finder's positional fallback can include ancestor tags. Disallow custom
@@ -165,7 +167,9 @@ function createInspector(finder) {
     const actionButtons = publishButtons();
     const timers = scheduleButtons();
     const timeControls = dialogs().filter(m=>/定时(发布|发文)/.test(label(m)))
-      .flatMap(m=>find('input,select,.cheetah-select,button',m).filter(n=>!n.closest(sensitive)));
+      .flatMap(m=>find('input,select,.cheetah-select,.ant-select,button,[role=button]',m).filter(n=>!n.closest(sensitive)));
+    const popup = find('.cheetah-picker-dropdown,.ant-picker-dropdown,.cheetah-select-dropdown,.ant-select-dropdown,[role=listbox]')
+      .filter(n=>timeControls.length && !n.closest(sensitive));
     const modes = coverModes();
     const candidates = [...titles,...bodies,...actionButtons,...modes];
     const unknown = find(titleField).filter(el => !el.closest(excluded) && !candidates.includes(el));
@@ -175,7 +179,9 @@ function createInspector(finder) {
       match: reason, message: reasons[reason], readyState: document.readyState,
       viewport: [innerWidth,innerHeight], visibility: document.visibilityState, dialogCount: dialogs().length,
       titleCount: titles.length, bodyCount: bodies.length, publishCount: actionButtons.length,
-      scheduleCount:timers.length, scheduleControls:describeSet(timeControls,'schedule-field'),
+      scheduleCount:timers.length, scheduleEntries:describeSet(timers,'schedule-open'),
+      scheduleControls:timeControls.slice(0,16).map(n=>describe(n,n.matches('button,[role=button]')?'schedule-button':'schedule-field')),
+      scheduleMenus:describeSet(popup,'schedule-menu'),
       fields: { title:titles.length === 1 ? fieldState(titles[0]) : null,
         body:bodies.length === 1 ? fieldState(bodies[0]) : null },
       coverPanel: !!document.querySelector('#bjhNewsCover'), coverModes: modes.map(label).slice(0,6),
@@ -188,6 +194,6 @@ function createInspector(finder) {
     };
   }
   return { locate, reasons, snapshot, inEditor, accessible, needsLogin, visible, enabled, label, find, dialogs, frames,
-    publishButtons, scheduleButtons, coverModes, coverConfirmation, fieldState, emptyField, promptLike, describe, sensitive, titleZone, isTitle, trustedFrame };
+    publishButtons, scheduleButtons, dialogSelector, coverModes, coverConfirmation, fieldState, emptyField, promptLike, describe, sensitive, titleZone, isTitle, trustedFrame };
 }
 module.exports = { createInspector };
