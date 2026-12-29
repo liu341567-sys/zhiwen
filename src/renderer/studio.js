@@ -801,6 +801,13 @@ window.createStudioController = ({ api, notify, action }) => {
     };
     const nav = report.navigation;
     const last = report.actions?.at(-1);
+    const submission = report.submission;
+    const receiptStatus = {
+      none:'未观察到发布请求', unavailable:'未能读取发布响应', pending:'未收到发布响应',
+      reading:'未收到完整回执', http:'发布接口响应异常', interrupted:'请求中断',
+      unreadable:'无法解析平台回执', rejected:'平台返回失败状态', conflict:'平台状态或时间与排期冲突',
+      'no-time':'平台已接收请求，未能核实定时时间'
+    };
     const scheduleField = {date:'日期',hour:'小时',minute:'分钟',time:'时间',combined:'日期和时间'}[last?.field];
     const loadErrors = {
       'not-editor':'已拦截非新建文章页，请检查登录或验证状态', network:'页面连接失败',
@@ -809,7 +816,7 @@ window.createStudioController = ({ api, notify, action }) => {
     };
     const location = report.phase === 'navigation' ? (loadErrors[nav?.outcome] || '新建文章页未完成加载') :
       nav?.interruptedWhilePreparing ? '编辑页再次跳转，已停止提交' :
-      stages[last?.step] || report.page?.message || '页面跳转或无法读取';
+      receiptStatus[submission?.api] || stages[last?.step] || report.page?.message || '页面跳转或无法读取';
     const loading = n => [
       n.httpStatus != null && 'HTTP ' + n.httpStatus,
       n.lastNetError != null && '网络错误码 ' + n.lastNetError,
@@ -820,6 +827,8 @@ window.createStudioController = ({ api, notify, action }) => {
     const field = {empty:'空白',spacing:'仅空白符',placeholder:'占位提示',text:'已有文字',media:'媒体或链接',matches:'与本次稿件相同'};
     const draft = report.draft;
     openModal('百家号任务诊断', '<div class="qs-full"><strong>' + esc(steps[report.phase]) + ' · ' + esc(location) + '</strong>' +
+      (submission ? sub([submission.redirected && '编辑页已跳转', submission.form==='matched' && '提交时间与排期一致',
+        '未自动重发，请先查看百家号作品记录'].filter(Boolean).join(' · ')) : '') +
       (scheduleField ? sub([scheduleField,last.attempt && '第 ' + last.attempt + ' 次选择',last.reason].filter(Boolean).join(' · ')) : '') +
       (report.isolatedEditor ? sub('本次使用独立临时窗口，未读取日常账号的本地草稿。') : '')+
       (report.editorAttempt === 2 ? sub(report.reopenReason === 'load' ?

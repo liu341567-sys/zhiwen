@@ -13,12 +13,13 @@ async function openSchedule(inspector, target, {until,check,mark,delay,unique,no
     const parts = s.match(/^(?:(\d{4})[-/.年])?(\d{1,2})[-/.月](\d{1,2})日?$/);
     return !!parts && (!parts[1] || Number(parts[1])===year) && +parts[2]===month && +parts[3]===day;
   };
-  const matches = (kind,text) => {
-    if (!text) return false;
-    if (kind==='date') return matchesDate(text);
+  const clockNumber = (kind,text) => {
+    if (kind==='minute' && text==='整点') return 0;
     const parts = text.trim().match(kind==='hour' ? /^(\d{1,2})(点|时)?$/ : /^(\d{1,2})(?:分钟?)?$/);
-    return !!parts && Number(parts[1])===(kind==='hour' ? hour : minute);
+    return parts ? Number(parts[1]) : null;
   };
+  const matches = (kind,text) => !!text && (kind==='date' ? matchesDate(text) :
+    clockNumber(kind,text)===(kind==='hour' ? hour : minute));
   mark('open-schedule');
   const opener = await until(()=>!dialogs().length && unique(scheduleButtons().filter(enabled)),
     '未识别唯一可用的百家号「定时发布」入口，请检查账号权限或采集页面。',5500);
@@ -183,11 +184,85 @@ async function openSchedule(inspector, target, {until,check,mark,delay,unique,no
     for (const event of ['mousedown','mouseup','click'])
       handle.dispatchEvent(new MouseEvent(event,{bubbles:true,button:0,cancelable:true}));
   }
+  // RC virtual lists may still display the old eight rows after scrollTop
+  // changed. Never advance past an unrendered window, especially minute 00.
+  function virtualSearch(kind,el,info) {
+    const goal = kind==='minute' ? minute : kind==='hour' ? hour : null;
+    let holder, movedAt=0, lastRows='', keys=0, scrolls=0, cursor='', stuck=0, walking=false;
+    const visited=new Set();
+    return (menu,options) => {
+      const list=menu.querySelector('[class*="virtual-list-holder"]:not([class*="inner"])');
+      if (!list?.clientHeight || !options.length) return 100;
+      const now=Date.now();
+      const rows=options.map(label);
+      const values=goal===null ? [] : rows.map(s=>clockNumber(kind,s)).filter(n=>n!==null);
+      for (const n of values) visited.add(n);
+      info.scan={distinct:visited.size,scrolls,keys};
+      const fingerprint=rows.join('|');
+      function move(top) {
+        lastRows=fingerprint;
+        movedAt=now;
+        list.scrollTop=top;
+        list.dispatchEvent(new Event('scroll'));
+        scrolls++;
+      }
+      if (holder!==list) {
+        holder=list;
+        walking=false;
+        stuck=0;
+        move(0);
+        return 100;
+      }
+      const before=goal===0 || (values.length && goal<Math.min(...values));
+      const unchanged=lastRows===fingerprint;
+      if (!unchanged && goal!==0 && walking && stuck) { walking=false; stuck=0; }
+      if (!walking && unchanged && now-movedAt<650) return 80;
+      if (!walking && scrolls<65) {
+        const end=list.scrollHeight-list.clientHeight;
+        const delta=Math.max(1,Math.floor(list.clientHeight*0.65));
+        const next=goal===0 ? 0 : before ? Math.max(0,list.scrollTop-delta) : Math.min(end,list.scrollTop+delta);
+        if (Math.abs(next-list.scrollTop)>1 && (!unchanged || scrolls===1 || !values.length)) {
+          move(next);
+          return 90;
+        }
+      }
+      // Some Cheetah builds only move their rendered window in response to
+      // combobox navigation. Walk the real cursor, never assume index=value.
+      // Only an exact, enabled, rendered option is clicked by the caller.
+      const input=el.querySelector('input[role=combobox],input[id^="select-"]');
+      if (!values.length || !info.menu.expanded || !input || keys>=60 || stuck>=3) return 100;
+      if (document.activeElement!==input) {
+        input.focus({preventScroll:true});
+        if (document.activeElement!==input) stuck++;
+        return 60;
+      }
+      const active=input.getAttribute('aria-activedescendant') || '';
+      const highlighted=menu.querySelector('.cheetah-select-item-option-active,.ant-select-item-option-active') ||
+        (active && document.getElementById(active));
+      const value=highlighted && menu.contains(highlighted) ? clockNumber(kind,label(highlighted)) : null;
+      if (value===goal) return 80;
+      const state=active+'|'+value+'|'+fingerprint;
+      if (cursor===state) {
+        if (now-movedAt<220) return 60;
+        stuck++;
+      } else stuck=0;
+      cursor=state;
+      walking=true;
+      movedAt=now;
+      const up=value===null ? before : value>goal;
+      const key=up?'ArrowUp':'ArrowDown', code=up?38:40;
+      for (const type of ['keydown','keyup'])
+        input.dispatchEvent(new KeyboardEvent(type,{key,code:key,keyCode:code,which:code,bubbles:true,cancelable:true}));
+      keys++;
+      return 50;
+    };
+  }
   async function choose(kind,el,attempt,info) {
     const native = el.matches('select');
     const previous = new Set(native ? [] : menus());
     if (!native && !resolveMenu(el,previous).menu) toggle(el);
-    let menu, holder, seen = false, moves = 0;
+    let menu, seen = false;
+    const advance=virtualSearch(kind,el,info);
     let fresh, freshSince;
     const read = () => {
       if (controls()[kind]!==el) throw new SelectionError('控件已刷新',true);
@@ -224,18 +299,8 @@ async function openSchedule(inspector, target, {until,check,mark,delay,unique,no
         else option.click();
         return;
       }
-      const scroller = menu?.querySelector('[class*="virtual-list-holder"]:not([class*="inner"])');
-      if (scroller && options.length && moves<65 && scroller.clientHeight>0) {
-        if (holder!==scroller) {
-          holder=scroller;
-          holder.scrollTop=0;
-        } else if (holder.scrollTop+holder.clientHeight<holder.scrollHeight-1) {
-          holder.scrollTop+=Math.max(24,holder.clientHeight-24);
-          moves++;
-        }
-      }
-      await delay(100);
-    } while (Date.now()-start<3000+moves*100);
+      await delay(menu ? advance(menu,options) : 100);
+    } while (Date.now()-start<Math.min(9500,3000+(info.scan?.scrolls||0)*300+(info.scan?.keys||0)*60));
     guard();
     if (info.menu?.relation==='ambiguous') throw new SelectionError('无法确定对应的下拉菜单');
     if (info.menu?.relation==='foreign') throw new SelectionError('菜单与其他控件关联');

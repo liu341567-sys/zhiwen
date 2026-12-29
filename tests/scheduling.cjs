@@ -70,13 +70,14 @@ function openField(handle) {
       document.body.append(unrelated);
     }
   }
-  const render=()=>{
+  const render=(from=0,count=60,container=root.lastElementChild)=>{
     const values=field==='date' ? [window.tomorrow] : Array.from({length:isMinute?60:24},(_,i)=>i+(isMinute?'分钟':'时'));
-    for (const text of values) {
+    for (const text of values.slice(from,from+count)) {
       const option=document.createElement('div');
       option.className='cheetah-select-item-option';
       option.textContent=text;
       if (mode==='select-disabled' && text==='25分钟') option.setAttribute('aria-disabled','true');
+      if (mode==='select-zero-disabled' && text==='0分钟') option.setAttribute('aria-disabled','true');
       option.onclick=()=>{
         if (option.hasAttribute('aria-disabled') || input.getAttribute('aria-expanded')==='false') return wrong();
         input.value=text;
@@ -91,10 +92,39 @@ function openField(handle) {
         if (mode==='select-drift' && isMinute)
           setTimeout(()=>document.querySelector('#select-hour + span').textContent='0时',350);
       };
-      root.lastElementChild.append(option);
+      container.append(option);
     }
   };
-  if (isMinute && mode==='select-virtual') {
+  if (isMinute && mode.startsWith('select-zero-')) {
+    // Only eight minute rows exist. A quick second scroll cancels the
+    // pending render at the top. Other builds follow the keyboard cursor.
+    const holder=root.lastElementChild;
+    holder.style.height='144px';
+    holder.innerHTML='<div style="height:1440px;position:relative"><div style="position:absolute"></div></div>';
+    const rows=holder.firstElementChild.firstElementChild;
+    let active=37, pending;
+    const show=start=>{
+      rows.replaceChildren();
+      rows.style.top=start*24+'px';
+      render(start,8,rows);
+      input.setAttribute('aria-activedescendant','minute_list_'+start);
+      rows.firstElementChild.id='minute_list_'+start;
+      rows.firstElementChild.classList.add('cheetah-select-item-option-active');
+    };
+    show(active);
+    holder.scrollTop=active*24;
+    if (mode==='select-zero-keys') {
+      input.onkeydown=event=>{
+        if (!['ArrowUp','ArrowDown'].includes(event.key) || document.activeElement!==input) return wrong();
+        active=(active+(event.key==='ArrowUp'?59:1))%60;
+        holder.scrollTop=active*24;
+        show(active);
+      };
+    } else holder.onscroll=()=>{
+      clearTimeout(pending);
+      pending=setTimeout(()=>show(Math.min(52,Math.floor(holder.scrollTop/24))),260);
+    };
+  } else if (isMinute && mode==='select-virtual') {
     const holder=root.lastElementChild;
     holder.innerHTML='<div class="cheetah-select-item-option" style="height:240px">0分</div>';
     holder.addEventListener('scroll',()=>{holder.replaceChildren();render();},{once:true});
@@ -131,7 +161,13 @@ const html = `<!doctype html><meta charset="utf-8">
         (combo.length?[...combo].slice(-2).map(n=>parseInt(n.textContent)):[...document.querySelectorAll('select')].map(n=>+n.value))
         .map(v=>String(v).padStart(2,'0')).join(':');
       const body={stamp,opens:window.opens,title:document.querySelector('textarea').value,body:document.querySelector('iframe').contentDocument.body.innerText};
-      await fetch('/pcui/article/publish?callback=bjhpublish',{method:'POST',body:JSON.stringify(body)});
+      const payload=body.title==='整点任务1' ? new URLSearchParams({payload:JSON.stringify(body),
+        timer_time:String(Date.parse(stamp+':00+08:00')/1000)}) : JSON.stringify(body);
+      await fetch('/pcui/article/publish?callback=bjhpublish',{method:'POST',body:payload});
+      if (/^整点任务[123]$/.test(body.title)) {
+        location.href='/builder/content';
+        return;
+      }
       document.getElementById('modal').hidden=true;
       const alert=document.createElement('div');alert.setAttribute('role','alert');
       alert.textContent='NOTICE'; document.body.append(alert);
@@ -154,12 +190,27 @@ async function run() {
         session.fromPartition(p).protocol.handle('https',async request=>{
           const variant=globalThis.variant;
           if(request.method==='POST'){
-            const data=JSON.parse(await request.text());
+            const raw=await request.text();
+            const data=JSON.parse(raw.startsWith('payload=')?new URLSearchParams(raw).get('payload'):raw);
             globalThis.posts.push({...data,i,url:request.url});
             const ret={article_id:'test-123'};
             if (!i && variant==='normal' && data.title!=='定时丢失回执') ret.schedule_time=data.stamp;
             if (variant==='mismatch') ret.schedule_time=data.stamp.slice(0,11)+'08:05';
+            if (data.title==='整点任务2') ret.timer_time=String(Date.parse(data.stamp+':00+08:00')/1000);
+            if (variant==='select-zero-batch' || variant==='ambiguous') await new Promise(resolve=>setTimeout(resolve,90));
             return new Response('bjhpublish('+JSON.stringify({errno:0,ret})+');');
+          }
+          if (request.url.endsWith('/builder/content') && variant==='ambiguous') {
+            // Matching title and matching time in different rows must not combine.
+            const page='<ul><li><a>异常ambiguous</a> 已定时 '+target+' 19:13</li>'+
+              '<li><a>其他文章</a> 已定时 '+target+' 19:12</li></ul>';
+            return new Response(page,{headers:{'Content-Type':'text/html;charset=UTF-8'}});
+          }
+          if (request.url.endsWith('/builder/content') && variant==='select-zero-batch') {
+            const item=globalThis.posts.at(-1);
+            const page='<meta charset="utf-8"><ul hidden><li><a>'+item.title+'</a> 已定时 '+
+              item.stamp.replace('T',' ')+'</li></ul><script>setTimeout(()=>document.querySelector("ul").hidden=false,1800)</script>';
+            return new Response(page,{headers:{'Content-Type':'text/html;charset=UTF-8'}});
           }
           if(request.url!==url) return new Response('<p>模拟作品列表</p>');
           // Replace the first scheduled editor during initialization.
@@ -195,7 +246,7 @@ async function run() {
       assert.ok(spill<=2,'Horizontal overflow '+spill);
     };
     const waitFor=async (id,done)=>{
-      for(let i=0;i<300;i++) {
+      for(let i=0;i<300+done.length*60;i++) {
         const result=(await studio('jobs',{batch:id})).rows;
         if (result.every(t=>['scheduled','verify','blocked','published'].includes(t.state))) {
           assert.deepEqual(result.map(t=>t.state),done,result.map(t=>t.note).join(';'));
@@ -283,6 +334,13 @@ async function run() {
         schedule:{mode:'once',scope:'account',cap:0,date:target,time:(16+i)+':12'}});
       await studio('confirm',ticket.id);
       const [job]=await waitFor(ticket.id,[i>1?'verify':'blocked']);
+      if (variant==='ambiguous') {
+        const diagnostic=await studio('report',job.id);
+        assert.ok(diagnostic.actions.some(a=>a.step==='verify-schedule'));
+        assert.equal(diagnostic.submission.redirected,true);
+        assert.equal(diagnostic.submission.api,'no-time');
+        assert.doesNotMatch(JSON.stringify(diagnostic),/异常ambiguous|不应立即发布|test-123|https:|19:12/);
+      }
       if (variant!=='ambiguous') await studio('control',{batch:ticket.id,id:job.id,action:i>1?'discard':'skip'});
     }
     // The preceding uncertain job must not block later plans. In this one,
@@ -303,7 +361,23 @@ async function run() {
     await page.locator('.pv-record').first().waitFor();
     assert.ok(!(await studio('batches')).batches.some(b=>b.id===next.id));
     assert.equal((await posts()).length,7);
+    // Three cross-document receipts (form time, response time, late list
+    // match), followed by five more on the hour. No replay on navigation.
+    await app.evaluate(()=>{globalThis.variant='select-zero-batch';});
+    const eight=Array.from({length:8},(_,i)=>'整点任务'+(i+1));
+    const items=await studio('save',eight.map(title=>({kind:'article',title,body:'模拟整点排期'})));
+    const timed=await studio('preview',{articles:items.map(id=>({id,revision:1})),accounts:[accounts[1].id],mode:'round',
+      schedule:{mode:'interval',scope:'shared',cap:0,date:target,time:'15:00',minutes:60,from:'00:00',to:'23:59'}});
+    await studio('confirm',timed.id);
+    const processed=await waitFor(timed.id,eight.map(()=>'scheduled'));
+    assert.match(processed[0].receipt,/稿件/);
+    assert.match(processed[1].receipt,/稿件/);
+    assert.match(processed[2].receipt,/作品列表/);
+    assert.deepEqual((await posts()).slice(7).map(t=>[t.title,t.stamp,t.opens]),
+      eight.map((title,i)=>[title,target+'T'+(15+i)+':00',1]));
     const scenarios=[
+      ['select-zero-delay','08:00',1], ['select-zero-keys','09:00',1],
+      ['select-zero-disabled','10:00',1,'目标选项已禁用'], ['select-zero-middle','11:19',1],
       ['select-date-portal','03:25',1], ['select-date-broken','04:25',1], ['select-date-enter','05:25',1],
       ['select-date-open','06:25',1], ['select-date-foreign','07:25',1,'菜单与其他控件关联'],
       ['select-delay','10:25',1], ['select-unlinked','12:25',1], ['select-retry','13:25',2], ['select-virtual','14:25',1],

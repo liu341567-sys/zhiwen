@@ -5,6 +5,7 @@ const { inEmptyEditor } = require('./editor-session');
 const { isNewArticle, waitForEditor, retryable } = require('./editor-navigation');
 const { inspectorCode } = require('./page-scripts');
 const { openSchedule } = require('./schedule-dialog');
+const { readReceipt, watchReceipt } = require('./publish-receipt');
 const timing = require('./schedule');
 const { version } = require('../../package.json');
 
@@ -18,7 +19,8 @@ async function prepare(inspector, { url, title, body, headings = [], jpeg, targe
   const steps = [];
   const mark = (step, details) => steps.push({step,elapsedMs:Date.now()-started,...details});
   let draft, startedWriting = false;
-  globalThis.qiyeDiagnostic = () => ({ page:inspector.snapshot(), actions:steps, draft, suppliedCover:!!jpeg });
+  const trace = () => ({actions:steps,draft,suppliedCover:!!jpeg});
+  globalThis.qiyeDiagnostic = () => ({page:inspector.snapshot(),...trace()});
   const check = () => {
     if (location.href !== url || !inspector.accessible()) throw new Error('请在此环境完成百家号登录或平台验证后重试。');
   };
@@ -305,7 +307,7 @@ async function prepare(inspector, { url, title, body, headings = [], jpeg, targe
         delete globalThis.submitReviewedArticle;
         try { return await submit(); } catch (error) { return {error:error.message}; }
       };
-      return {ready:true};
+      return {ready:true,trace:trace()};
     }
     mark('check-publish');
     await until(() => !dialogs().length && publishButton(), '发布按钮不可用，请检查封面、平台必填项与发文权限。');
@@ -340,75 +342,34 @@ async function prepare(inspector, { url, title, body, headings = [], jpeg, targe
         }, '未收到明确的发布回执。', 24000);
       } catch (error) { return { error: error.message }; }
     };
-    return { ready: true };
+    return { ready: true, trace:trace() };
   } catch (error) {
     return { error: error.message, occupied: !startedWriting && steps.at(-1)?.step === 'existing-draft' };
   }
 }
 
-function readReceipt(raw, scheduledAt = null, conflict = () => null) {
-  if (typeof raw !== 'string' || raw.length > 256000) return null;
-  try {
-    const json = raw.trim().match(/^bjhpublish\s*\(([\s\S]*)\)\s*;?$/)?.[1] || raw;
-    const result = JSON.parse(json);
-    if (result?.errno !== 0) return scheduledAt !== null && result?.errno != null ? conflict() : null;
-    if (scheduledAt !== null) {
-      const info = result.ret ?? result.data;
-      if (!info) return null;
-      if ([false,0,'0','false'].includes(info.is_scheduled) ||
-          /^(fail(ed|ure)?|error|cancel(l)?ed|published|draft|rejected)$/i.test(info.status)) return conflict();
-      const values = [info.schedule_time, info.scheduled_at, info.timer_publish_time, info.timed_publish_time]
-        .filter(value=>value!=null);
-      if (!values.length && (info.is_scheduled === 1 || info.status === 'scheduled')) values.push(info.publish_time);
-      if (!values.length) return null;
-      for (const value of values) {
-        const ms = /^\d{10}(\d{3})?$/.test(String(value)) ? Number(value)*(String(value).length===10 ? 1000 : 1) :
-          timing.parse(String(value).replace(' ','T').replace(/(\d\d:\d\d):00$/,'$1'));
-        if (ms !== scheduledAt) return conflict();
-      }
-    }
-    const id = result.ret?.article_id ?? result.data?.article_id;
-    return (typeof id === 'string' || Number.isSafeInteger(id)) && /^[a-zA-Z0-9_-]{1,64}$/.test(id)
-      ? '百家号稿件 ' + id : '百家号发布接口已接收';
-  } catch { return null; }
-}
-
-// Passive fallback for editors that redirect immediately on success. Only the
-// exact publish POST in this dedicated view can count. Never inspect drafts,
-// cookies, request payloads or responses from other tabs.
-async function watchReceipt(wc, scheduledAt) {
-  const dev = wc.debugger;
-  let armed = false;
-  let resolve;
-  const received = new Promise(r => { resolve = r; });
-  const requests = new Map();
-  function listener(_event, method, data) {
-    if (!armed) return;
-    const id = data.requestId;
-    const target = url => url?.split('?')[0] === ORIGIN + '/pcui/article/publish';
-    if (method === 'Network.requestWillBeSent') {
-      requests.delete(id);
-      if (data.request.method === 'POST' && target(data.request.url)) requests.set(id, false);
-    } else if (method === 'Network.responseReceived' && requests.has(id)) {
-      requests.set(id, target(data.response.url) && data.response.status === 200);
-    } else if (method === 'Network.loadingFinished' && requests.get(id)) {
-      requests.delete(id);
-      dev.sendCommand('Network.getResponseBody', { requestId: id }).then(({ body, base64Encoded }) => {
-        const receipt = readReceipt(base64Encoded ? Buffer.from(body, 'base64').toString('utf8') : body,scheduledAt,
-          () => resolve({ conflict:true }));
-        if (receipt) resolve({ receipt });
-      }).catch(() => {});
-    }
+// Read only the page reached by this submission. A generic success or the
+// presence of an old article with the same title cannot confirm a schedule.
+function resultShowsSchedule(title,target) {
+  if (location.origin!=='https://baijiahao.baidu.com' || !location.pathname.startsWith('/builder/') ||
+      location.pathname==='/builder/rc/edit') return false;
+  const clean=text=>text.replace(/\s+/g,' ').trim();
+  const visible=node=>node.getClientRects().length && getComputedStyle(node).visibility!=='hidden' &&
+    !node.closest('[hidden],[aria-hidden=true],[inert]');
+  const rows='tr,[role=row],li,.cheetah-list-item,.article-item,[data-article-id],[class*="article-list-item"]';
+  const found=new Set();
+  for (const el of document.querySelectorAll('a,h2,h3,h4,[title],[data-testid=title],[class*="title"]')) {
+    const row=el.closest(rows);
+    if (row && visible(el) && clean(el.innerText||'')===clean(title)) found.add(row);
   }
-  try {
-    dev.attach();
-    dev.on('message', listener);
-    await dev.sendCommand('Network.enable');
-  } catch { /* The isolated page can still supply a positive receipt. */ }
-  return { received, arm() { armed = true; }, close() {
-    dev.removeListener('message', listener);
-    if (!wc.isDestroyed() && dev.isAttached()) dev.detach();
-  } };
+  if (found.size!==1) return false;
+  const text=clean([...found][0].innerText).replace(clean(title),'');
+  if (/取消成功|定时已取消|已取消定时|未定时|失败|草稿|未通过|已发布|立即发布/.test(text)) return false;
+  const times=[...text.matchAll(/(?:已定时|定时中|定时发布(?:时间)?|定时时间|将于)[\s：:，,]*((?:\d{4})[-/.年])(\d{1,2})[-/.月](\d{1,2})日?[\sT]+(\d{1,2})[:：](\d{2})(?:[:：](\d{2}))?(?![\d:：])/g)];
+  if (times.length!==1) return false;
+  const [,year,m,d,h,min,sec]=times[0];
+  const pad=n=>n.padStart(2,'0');
+  return (!sec || sec==='00') && year.slice(0,4)+'-'+pad(m)+'-'+pad(d)+'T'+pad(h)+':'+min===target;
 }
 
 const reopen = Symbol('reopen before writing');
@@ -450,7 +411,8 @@ async function attemptEditor(session, task, { cover, signal, beforeSubmit }, pre
   wc.on('will-navigate', guard);
   wc.on('will-redirect', guard);
   const run = code => wc.executeJavaScriptInIsolatedWorld(1002, [{ code }]);
-  let timer, observe, abort;
+  let timer, observe, abort, prepared;
+  let redirected=false;
   const interrupt = new Promise((_, reject) => {
     abort = () => reject(new Error('执行已中断。'));
     signal.addEventListener('abort', abort, { once: true });
@@ -487,19 +449,38 @@ async function attemptEditor(session, task, { cover, signal, beforeSubmit }, pre
     }
     if (ready?.occupied && previous?.reason === 'existing-draft') throw new Error('两个独立窗口仍检测到内容。' + ready.error);
     if (!ready?.ready) throw new Error(ready?.error || '未能准备文章。');
+    // Keep the typed steps in the main process. The isolated world and its
+    // diagnostics disappear on a cross-document success redirect.
+    prepared=ready.trace;
     observe = await bounded(Promise.race([watchReceipt(wc,task.scheduledAt),replaced]), 5000);
     if (wc.getURL() !== url || wc.isLoadingMainFrame()) throw new Error('发布页面已改变。');
     beforeSubmit();
     phase = 'submit';
     observe.arm();
-    // A cross-document navigation can orphan an isolated-world promise.
-    // Give the exact publish response time to arrive after the navigation.
-    const navigated = new Promise(resolve => wc.once('did-navigate', () => resolve(null)));
+    const navigated = new Promise(resolve => {
+      const changed = () => { redirected=true; resolve(null); };
+      wc.once('did-navigate',changed);
+      wc.on('did-navigate-in-page',(_event,location,main)=>{if (main && !isNewArticle(location)) changed();});
+    });
     const click = run('globalThis.submitReviewedArticle()').catch(() => null);
-    const result = await bounded(Promise.race([click, observe.received, navigated]), 29000);
+    const result = await bounded(Promise.race([click,observe.received,navigated]),29000);
     const receipt = message => target ? {scheduledAt:task.scheduledAt,message} : message;
     if (result?.receipt && !target) return receipt(result.receipt);
-    const late = await bounded(Promise.race([observe.received, new Promise(resolve => setTimeout(resolve, 1300))]), 2500);
+    // A navigation can win the race against a late network response. Keep the
+    // same worker alive briefly, without posting again or opening another tab.
+    async function settle() {
+      const end=Date.now()+(target && !result?.receipt ? 6000 : 1300);
+      while (Date.now()<end) {
+        const event=await Promise.race([observe.received,new Promise(resolve=>setTimeout(resolve,300))]);
+        if (event) return event;
+        if (target && redirected && observe.summary.api==='no-time' && !wc.isDestroyed() &&
+            wc.getURL().startsWith(ORIGIN+'/builder/')) {
+          const matches=await run('('+resultShowsSchedule+')('+JSON.stringify(task.title)+','+JSON.stringify(target)+')').catch(()=>false);
+          if (matches) return {receipt:'百家号作品列表已核对定时'};
+        }
+      }
+    }
+    const late=await bounded(settle(),7500);
     if (late?.conflict) throw new Error('平台返回的状态或定时时间与本次排期不符。');
     if (late?.receipt) return receipt(late.receipt);
     if (result?.receipt) return receipt(result.receipt);
@@ -518,6 +499,10 @@ async function attemptEditor(session, task, { cover, signal, beforeSubmit }, pre
         try {
           detail = await bounded(run('globalThis.qiyeDiagnostic?.() || {page:(' + inspectorCode + ').snapshot(),actions:[]}'), 1800);
         } catch { detail = { page:{match:'unavailable'}, actions:[] }; }
+      }
+      if (phase==='submit') {
+        if (!detail.actions?.length && prepared) Object.assign(detail,prepared);
+        detail.submission={timed:task.scheduledAt!=null,redirected,...observe?.summary};
       }
       if (locating) detail.actions = [{step:'locate-editor',elapsedMs:0}];
       error.diagnostic = { schema:'qiye.editor/1', platform:'baijiahao', source:'worker', version,
