@@ -75,14 +75,14 @@ function openField(handle) {
     for (const text of values.slice(from,from+count)) {
       const option=document.createElement('div');
       option.className='cheetah-select-item-option';
-      option.textContent=text;
+      option.textContent=mode==='select-zero-delay' && text==='0分钟' ? '00分' : text;
       if (mode==='select-disabled' && text==='25分钟') option.setAttribute('aria-disabled','true');
       if (mode==='select-zero-disabled' && text==='0分钟') option.setAttribute('aria-disabled','true');
       option.onclick=()=>{
         if (option.hasAttribute('aria-disabled') || input.getAttribute('aria-expanded')==='false') return wrong();
         input.value=text;
         input.setAttribute('aria-expanded','false');
-        handle.querySelector('span').textContent=text;
+        handle.querySelector('span').textContent=option.textContent;
         if (field==='hour' && mode==='select-virtual') {
           const next=document.getElementById('select-minute');
           next.disabled=true;
@@ -378,6 +378,7 @@ async function run() {
     const scenarios=[
       ['select-zero-delay','08:00',1], ['select-zero-keys','09:00',1],
       ['select-zero-disabled','10:00',1,'目标选项已禁用'], ['select-zero-middle','11:19',1],
+      ['select-zero-last','23:59',1],
       ['select-date-portal','03:25',1], ['select-date-broken','04:25',1], ['select-date-enter','05:25',1],
       ['select-date-open','06:25',1], ['select-date-foreign','07:25',1,'菜单与其他控件关联'],
       ['select-delay','10:25',1], ['select-unlinked','12:25',1], ['select-retry','13:25',2], ['select-virtual','14:25',1],

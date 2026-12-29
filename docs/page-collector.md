@@ -32,7 +32,7 @@
 - `cover-required` 表示该页面要求封面。若标题和正文都为 `empty` 且 `draft.cover` 为 `false`，编辑页在检查时已是空白。到「发布记录 → 详情」点「补封面」，选图并确认，即可继续原任务。0.3.41 已保存相应诊断的未提交任务也支持补图。批次已暂停时还需点「继续执行」。
 - `check-headings` 表示百家号编辑器中的正文或标题层级与本次稿件不一致。先检查「核对任务 → 看全文」中的层级和百家号实际支持的标题格式，核对平台作品记录后再处理。
 - `click-publish` 或 `confirm-publish` 表示脚本已进入提交阶段。回执不明时，请先核实平台的作品记录。
-- 从 0.3.51 起，即使提交后已离开编辑页，报告也尽量保留提交前的步骤。此时请同时查看 `phase` 与 `submission`，不要根据最后一条准备步骤或 `not-editor` 判断是否已提交。
+- 从 0.3.52 起，即使提交后已离开编辑页，报告也尽量保留提交前的步骤。此时请同时查看 `phase` 与 `submission`，不要根据最后一条准备步骤或 `not-editor` 判断是否已提交。
 
 升级后未完成批次保持暂停。确认稿件未提交并处理问题后，才对「未提交」任务选择「重试」。批次已暂停时还需要点「继续执行」，这会恢复本批其他可执行任务。
 
@@ -53,8 +53,8 @@
 | `actions` | 后台执行步骤，或手动记录的点击、聚焦、输入及更改类型和相对时间。手动记录最多 2 分钟或 100 步 |
 | `actions[].field`、`attempt`、`reason` | 0.3.49 起，后台定时操作可记录控件名称、选择次数和预设失败原因。日期为 `date`，小时为 `hour`，分钟为 `minute`，组合输入框为 `time` 或 `combined`。提交前核对时不计次数。不会记录具体排期或菜单原文。 |
 | `actions[].menu` | 0.3.50 起，定时选择失败时可记录下拉菜单数量 `count`、控件展开标记 `expanded`、当前读取的选项数 `options` 和关联状态 `relation`。其中 `linked` 为直接关联，`recovered` 为重新识别的菜单，`new` 为新出现的菜单，`absent` 为未出现，`unmatched` 为无法关联，`foreign` 为关联到其他控件，`ambiguous` 为多个候选，`hidden` 为尚不可见。未确认菜单时选项数为 0。不记录关联标识或选项文字。 |
-| `actions[].scan` | 0.3.51 起，查找虚拟列表选项失败时可记录已读到的不同时分数值个数 `distinct`、滚动次数 `scrolls` 和方向键次数 `keys`。不包含选项内容。 |
-| `submission` | 0.3.51 起，提交阶段异常时记录是否定时 `timed`、是否跳转 `redirected`、表单时间核对结果 `form` 和接口状态 `api`。`form` 为 `matched`、`different` 或 `unknown`。`api` 的 `no-time` 表示收到业务成功响应但未确认排期，`conflict` 表示状态或时间冲突，`rejected` 表示业务未成功。其他未完成状态不代表平台未接收。 |
+| `actions[].scan` | 0.3.52 起，查找虚拟列表选项失败时可记录已读到的不同时分数值个数 `distinct`、滚动次数 `scrolls` 和方向键次数 `keys`。不包含选项内容。 |
+| `submission` | 0.3.52 起，提交阶段异常时记录是否定时 `timed`、是否跳转 `redirected`、表单时间核对结果 `form` 和接口状态 `api`。`form` 为 `matched`、`different` 或 `unknown`。`api` 的 `no-time` 表示收到业务成功响应但未确认排期，`conflict` 表示状态或时间冲突，`rejected` 表示业务未成功。其他未完成状态不代表平台未接收。 |
 | `draft`、`suppliedCover` | 后台检查时的标题、正文、已有封面状态，以及本次任务是否配图。`matches` 表示与核对稿相符。其他状态包括空白、空白字符、提示、文字、媒体或链接 |
 | `editorAttempt` | 0.3.42 起，1 为首次新建，2 为另开的独立窗口。0.3.47 起，`reopenReason` 区分首次加载失败（`load`）和发现旧稿（`existing-draft`）。`elapsedMs` 和 `actions` 对应最后一次打开的页面 |
 | `navigation`、`previousNavigation` | 本次及首次窗口的主页面记录。包括跳转次数 `redirects`、刷新次数 `reloads`、HTTP 状态 `httpStatus`、最近的网络错误码 `lastNetError`。从窗口启动到页面加载和编辑器就绪的耗时分别为 `loadMs` 和 `editorReadyMs`，单位为毫秒，未完成时对应字段可为空。 |

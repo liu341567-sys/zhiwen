@@ -188,6 +188,7 @@ async function openSchedule(inspector, target, {until,check,mark,delay,unique,no
   // changed. Never advance past an unrendered window, especially minute 00.
   function virtualSearch(kind,el,info) {
     const goal = kind==='minute' ? minute : kind==='hour' ? hour : null;
+    const last = kind==='minute' ? 59 : 23;
     let holder, movedAt=0, lastRows='', keys=0, scrolls=0, cursor='', stuck=0, walking=false;
     const visited=new Set();
     return (menu,options) => {
@@ -206,11 +207,14 @@ async function openSchedule(inspector, target, {until,check,mark,delay,unique,no
         list.dispatchEvent(new Event('scroll'));
         scrolls++;
       }
+      const end=Math.max(0,list.scrollHeight-list.clientHeight);
       if (holder!==list) {
         holder=list;
         walking=false;
         stuck=0;
-        move(0);
+        // Start near the requested clock value, including both endpoints.
+        // This is only a scroll hint. The menu may omit or disable options.
+        move(goal===null ? 0 : Math.round(end*goal/last));
         return 100;
       }
       const before=goal===0 || (values.length && goal<Math.min(...values));
@@ -218,9 +222,9 @@ async function openSchedule(inspector, target, {until,check,mark,delay,unique,no
       if (!unchanged && goal!==0 && walking && stuck) { walking=false; stuck=0; }
       if (!walking && unchanged && now-movedAt<650) return 80;
       if (!walking && scrolls<65) {
-        const end=list.scrollHeight-list.clientHeight;
         const delta=Math.max(1,Math.floor(list.clientHeight*0.65));
-        const next=goal===0 ? 0 : before ? Math.max(0,list.scrollTop-delta) : Math.min(end,list.scrollTop+delta);
+        const next=goal===0 ? 0 : goal===last ? end :
+          before ? Math.max(0,list.scrollTop-delta) : Math.min(end,list.scrollTop+delta);
         if (Math.abs(next-list.scrollTop)>1 && (!unchanged || scrolls===1 || !values.length)) {
           move(next);
           return 90;
