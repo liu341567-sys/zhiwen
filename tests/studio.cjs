@@ -22,6 +22,13 @@ const fixture = `<!doctype html><meta charset="utf-8">
   <div class="edui-editor"><iframe srcdoc="<body class=news-editor-pc contenteditable=true></body>"></iframe></div>
   <label class="cheetah-radio-wrapper"><input type="radio" name="mode">单图</label>
   <label class="cheetah-radio-wrapper"><input type="radio" name="mode">无图</label>
+  <div>智能创作<label><input type="checkbox" onclick="wrong()">自动生成视频</label></div>
+  <div>创作声明
+    <label class="cheetah-checkbox-wrapper"><span><input type="checkbox" id="declare" onchange="window.changes=(window.changes||0)+1"></span><span>采用 AI 生成内容</span></label>
+    <label><input type="checkbox" onclick="wrong()">来源说明</label>
+    <label hidden><input type="checkbox" onclick="wrong()">采用AI生成内容</label>
+  </div>
+  <label><input type="checkbox" checked onclick="wrong()">支持用户打赏</label>
   <div class="coverUploaderView"><div class="container" onclick="document.querySelector('#cover').hidden=false">上传封面</div></div>
   <div id="cover" class="cheetah-modal" hidden>
     <div class="cheetah-tabs-tab">本地图片</div>
@@ -46,6 +53,7 @@ const fixture = `<!doctype html><meta charset="utf-8">
       const title = document.querySelector('textarea').value;
       const body = document.querySelector('iframe').contentDocument.body.innerText;
       const data = { title, body, cookie:document.cookie, bridge:typeof window.browserAPI, cover:!!document.querySelector('img') };
+      data.declaration=[document.getElementById('declare')?.checked,window.changes||0];
       await fetch('/pcui/article/publish?callback=bjhpublish',{method:'POST',body:JSON.stringify(data)});
       if (title.startsWith('待核实')) location.href='/builder/content';
       if (title.includes('页面反馈')) {
@@ -76,6 +84,8 @@ const modern = `<!doctype html><meta charset="utf-8">
       <div class="demo-coverItem"></div><button class="cheetah-btn-primary" onclick="cover()">确定 （1）</button>
     </div>
   </div>
+  <input id="declare" type="checkbox" checked onchange="window.changes=(window.changes||0)+1">
+  <label for="declare">采用AI生成内容</label>
   <button class="cheetah-btn-primary" onclick="post()">发布</button>
   <script type="module">
     import {createEditor,$getRoot,$getSelection,CONTROLLED_TEXT_INSERTION_COMMAND,COMMAND_PRIORITY_EDITOR}
@@ -114,6 +124,7 @@ const modern = `<!doctype html><meta charset="utf-8">
       const body = document.querySelector('iframe').contentDocument.body.innerText;
       const blocks = Array.from(document.querySelector('iframe').contentDocument.body.children,n=>[n.tagName,n.textContent]);
       const data = {title:window.lexicalTitle(),body,blocks,cookie:document.cookie,bridge:typeof window.browserAPI,cover:!!document.querySelector('.demo-coverImg')};
+      data.declaration=[document.getElementById('declare').checked,window.changes||0];
       await fetch('/pcui/article/publish?callback=bjhpublish',{method:'POST',body:JSON.stringify(data)});
       document.body.insertAdjacentHTML('beforeend','<div role="alert">发布成功</div>');
     }
@@ -154,6 +165,14 @@ async function run() {
           globalThis.entries.push([i,alternate]);
           const scenario = globalThis.scenarios[i] === 'recoverable' ? (alternate ? 'modern' : 'draft') : globalThis.scenarios[i];
           let content = ['modern','flatten'].includes(scenario) ? modern : html;
+          if (scenario==='declarations') {
+            const variant=globalThis.declarations.shift();
+            if (variant==='missing') content=content.replace('采用 AI 生成内容','自动生成播客');
+            if (variant==='duplicate') content=content.replace('<label hidden>','<label>');
+            if (variant==='disabled') content=content.replace('id="declare"','id="declare" disabled');
+            if (variant==='revert') content=content.replace('window.changes=',"setTimeout(()=>this.checked=false,80);window.changes=");
+            if (variant==='replace') content=content.replace('window.changes=',"this.replaceWith(this.cloneNode(true));window.changes=");
+          }
           if (scenario === 'flatten') content = content.replace("body.addEventListener('focus'", `body.addEventListener('input',()=>{
             const h=body.querySelector('h1');
             if (h) { const p=body.ownerDocument.createElement('p'); p.textContent=h.textContent; h.replaceWith(p); }
@@ -232,11 +251,17 @@ async function run() {
     await page.waitForFunction(() => document.querySelectorAll('[data-pick]').length === 2);
     await page.check('#qs-page');
     await press('information');
+    assert.equal(await page.isChecked('#qs-baijiahao-ai'),false);
+    await page.check('#qs-baijiahao-ai');
     await page.check('#qs-topics');
     await selectFile('cover-default', path.join(root,'src/assets/qiye.png'));
     await page.locator('#qs-head img.qs-cover-view').waitFor();
     await press('timeline');
+    await press('back');
+    assert.equal(await page.isChecked('#qs-baijiahao-ai'),true);
+    await press('timeline');
     await press('review');
+    assert.match(await page.locator('#qs-head').innerText(),/AI 声明已开启/);
     await page.locator('#qs-spread').selectOption('all');
     await page.waitForFunction(() => document.querySelectorAll('#qs-list .qs-entry').length === 6);
     await page.locator('#qs-spread').selectOption('round');
@@ -265,6 +290,7 @@ async function run() {
     });
     assert.deepEqual(preserved,['keep','keep','fixture=account0']);
     assert.deepEqual(actual.map(p => p.i),[0,1,0]);
+    assert.deepEqual(actual.map(p=>p.declaration),[[true,1],[true,0],[true,1]]);
     assert.deepEqual(actual.map(p => p.title),['第一篇测试','第二篇页面反馈','第三篇测试']);
     for (const entry of actual) {
       assert.ok(entry.url.endsWith('/pcui/article/publish?callback=bjhpublish'));
@@ -276,6 +302,7 @@ async function run() {
     await go('publishing');
     await page.getByText('全部已提交').waitFor();
     const first = (await studio('batches')).batches[0];
+    assert.equal(first.baijiahaoAI,true);
     assert.ok((await studio('jobs',{batch:first.id})).rows.every(row=>row.hasCover===1));
     await studio('confirm',first.id);
     assert.equal((await posts()).length,3);
@@ -461,6 +488,7 @@ async function run() {
     await press('confirm');
     await waitForCounts(1,0,0);
     const [published] = (await posts()).slice(8);
+    assert.deepEqual(published.declaration,[false,1]);
     assert.equal(published.title,'分级标题示例');
     assert.deepEqual(published.blocks,[['H1','第一章'],['P','正文 <标签> & 符号'],['H2','第二节'],['P',''],
       ['H3','第三层'],['H4','第四层'],['H5','第五层'],['H6','第六层'],['P','最后一段。']]);
@@ -502,6 +530,25 @@ async function run() {
     assert.equal((await studio('jobs',{batch:auto.id})).total,0);
     assert.equal((await studio('list')).filter(x=>trio.includes(x.id)).length,3);
     assert.equal((await posts()).length,12);
+    // An enabled declaration is mandatory on each article. No retry toggles,
+    // no other checkbox clicks, and the last good article must still run.
+    const cases=['missing','duplicate','disabled','revert','replace'];
+    await app.evaluate((_,cases)=>{globalThis.scenarios=['declarations'];globalThis.declarations=cases;},cases);
+    const declarations=await studio('save',cases.map(c=>({title:'声明测试'+c,body:'保密稿件',kind:'article'})));
+    const settings=await studio('preview',{articles:declarations.map(id=>({id,revision:1})),
+      accounts:[accounts[0].id],mode:'round',baijiahaoAI:true});
+    await studio('confirm',settings.id);
+    await waitForCounts(1,4,0);
+    const recent=(await studio('jobs',{batch:settings.id})).rows;
+    assert.deepEqual(recent.map(x=>x.state),['blocked','blocked','blocked','blocked','submitted']);
+    for (const job of recent.slice(0,4)) {
+      assert.match(job.note,/AI/);
+      const report=await studio('report',job.id);
+      assert.equal(report.phase,'prepare');
+      assert.match(report.actions.at(-1).step,/^(set|verify)-ai-declaration$/);
+      assert.doesNotMatch(JSON.stringify(report),/声明测试|保密稿件|fixture=|支持用户打赏/);
+    }
+    assert.deepEqual((await posts()).slice(12).map(p=>[p.title,p.declaration]),[['声明测试replace',[true,1]]]);
     assert.deepEqual(errors,[]);
     console.log('Studio: batch publishing, session isolation, ambiguous receipts, draft recovery and paused cover repair passed.');
   } catch (err) {

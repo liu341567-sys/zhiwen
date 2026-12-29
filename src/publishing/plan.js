@@ -48,7 +48,10 @@ function digest(value) {
 // Only the main process resolves media, versions and account partitions.
 // This is also the exact snapshot reviewed by the user and submitted by the worker.
 function makePlan(input, read, profiles, hasCover, {preview=false, required=new Set()}={}) {
-  const { articles, accounts, mode, overrides = {}, addTopics, fallbackCover } = input || {};
+  const { articles, accounts, mode, overrides = {}, addTopics, fallbackCover, baijiahaoAI } = input || {};
+  if (baijiahaoAI !== undefined && typeof baijiahaoAI !== 'boolean') {
+    throw new Error('请重新选择百家号 AI 声明。');
+  }
   if (!['round', 'all'].includes(mode) || !Array.isArray(articles) || !articles.length ||
       !Array.isArray(accounts) || !accounts.length || new Set(accounts).size !== accounts.length) {
     throw new Error('请选择文章和不同的百家号环境。');
@@ -93,6 +96,7 @@ function makePlan(input, read, profiles, hasCover, {preview=false, required=new 
     }
   }
   if (errors.length) throw new Error(errors.slice(0,8).join('。') + (errors.length>8 ? '等 '+errors.length+' 项，请返回必填信息检查。' : ''));
-  return { drafts, tasks, mode };
+  // The declaration belongs to this plan, never to the reusable article.
+  return { drafts, tasks, mode, baijiahaoAI:baijiahaoAI ?? null };
 }
 module.exports = { isAccount, text, content, digest, makePlan, EDITOR_URL, ORIGIN };

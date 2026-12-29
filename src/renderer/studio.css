@@ -113,6 +113,15 @@
   & .qs-problem { color: var(--warning); }
   & .qs-warn, & #qs-alert { background: #fff7e9; color: var(--warning); padding: 7px var(--panel-inset); font-size: 14px; }
   & .qs-rule { display: grid; gap: 10px; padding: 0 var(--panel-inset) 18px; }
+  & .qs-platform-settings {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px 24px;
+    padding: 12px 16px; background: var(--surface); border-radius: var(--radius-panel);
+  }
+  & .qs-platform-settings strong { display: inline-flex; align-items: center; gap: 8px; }
+  & .qs-platform-settings img { width: 20px; height: 20px; border-radius: 5px; }
+  & .qs-platform-settings .qs-flag { min-height: 28px; color: var(--text); }
+  & .qs-platform-settings .qs-flag:has(:checked) { color: var(--brand); }
+  & .qs-platform-settings .qs-sub { margin-inline-start: auto; }
   & .qs-summary { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
   & progress { appearance:none; width:100%; height:6px; }
   & progress::-webkit-progress-bar { border-radius:var(--radius-pill); background:var(--surface-hover); }

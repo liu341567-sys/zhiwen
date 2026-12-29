@@ -41,6 +41,38 @@ function createInspector(finder) {
       (el.matches('button,[role=button],[data-testid=schedule-btn]') || !el.querySelector('button,[role=button],span,a,div'))));
   const coverModes = () => find('label.cheetah-radio-wrapper,#bjhNewsCover [role=radio]')
     .filter(el => /^(单图|三图|无图|无封面)$/.test(label(el)));
+  // Match a checkbox's own name. Nearby choices (source, auto-video and
+  // tipping), title/body text and items in a dialog are never candidates.
+  function aiDeclarations() {
+    const selector = 'input[type=checkbox],[role=checkbox]';
+    const matches = text => /^采用AI生成内容[?？]?$/i.test((text || '').replace(/\s/g,''));
+    const found = [];
+    for (const el of document.querySelectorAll(selector)) {
+      if (el.closest(excluded + ',[contenteditable]:not([contenteditable=false]),[inert]') ||
+          el.parentElement?.closest('[hidden],[aria-hidden=true]') ||
+          el.querySelector(selector)) continue;
+      const native = el.matches('input[type=checkbox]');
+      const wrapper = el.closest('label,.cheetah-checkbox-wrapper,.ant-checkbox-wrapper');
+      const names = [...(el.labels || [])];
+      if (wrapper && !names.includes(wrapper) && !wrapper.matches('label[for]')) names.push(wrapper);
+      if (!wrapper && !names.length && el.parentElement?.matches('span,div') &&
+          el.parentElement.querySelectorAll(selector).length===1) names.push(el.parentElement);
+      if (!native) names.push(el);
+      const shown = names.filter(visible);
+      if (!visible(el) && !(native && shown.length)) continue;
+      const referenced = (el.getAttribute('aria-labelledby') || '').split(/\s+/)
+        .map(id=>id && document.getElementById(id)?.textContent).join('');
+      if (!matches(el.getAttribute('aria-label')) && !matches(referenced) &&
+          !shown.some(n=>matches(n.innerText || n.textContent))) continue;
+      const aria = el.getAttribute('aria-checked');
+      const checked = native ? (el.indeterminate ? null : el.checked) :
+        aria==='true' ? true : aria==='false' ? false : null;
+      const disabled = !enabled(el) || !!el.closest(':disabled,[aria-disabled=true],.cheetah-checkbox-disabled,' +
+        '.ant-checkbox-disabled,.cheetah-checkbox-wrapper-disabled,.ant-checkbox-wrapper-disabled');
+      found.push({el,checked,disabled});
+    }
+    return found;
+  }
   const coverConfirmation = el => {
     const text = label(el).replace(/（/g,'(').replace(/）/g,')');
     if (/^(确定|确认|完成)$/.test(text)) return 'plain';
@@ -123,7 +155,7 @@ function createInspector(finder) {
   const classes = new Set(('input-box edui-editor edui-editor-iframeholder news-editor-pc view title-input titleInput ' +
     'article-title article-editor client_components_titleInput client_pages_edit_components_titleInput ' +
     'ProseMirror public-DraftEditor-content FeEditorApp editor-component-operator cheetah-btn cheetah-btn-primary ' +
-    'cheetah-radio-wrapper cheetah-modal cheetah-modal-footer cheetah-tabs-tab cheetah-upload-select coverUploaderView ' +
+    'cheetah-radio-wrapper cheetah-checkbox-wrapper cheetah-checkbox cheetah-modal cheetah-modal-footer cheetah-tabs-tab cheetah-upload-select coverUploaderView ' +
     'choose-cover-local-upload cheetah-select cheetah-picker cheetah-select-selection-item cheetah-select-selector ' +
     'cheetah-picker-dropdown cheetah-select-dropdown cheetah-select-item-option cheetah-picker-cell cheetah-picker-cell-inner').split(' '));
   const attrs = {
@@ -171,6 +203,7 @@ function createInspector(finder) {
     const popup = find('.cheetah-picker-dropdown,.ant-picker-dropdown,.cheetah-select-dropdown,.ant-select-dropdown,[role=listbox]')
       .filter(n=>timeControls.length && !n.closest(sensitive));
     const modes = coverModes();
+    const declarations = aiDeclarations();
     const candidates = [...titles,...bodies,...actionButtons,...modes];
     const unknown = find(titleField).filter(el => !el.closest(excluded) && !candidates.includes(el));
     const frameList = frames();
@@ -190,10 +223,11 @@ function createInspector(finder) {
       frames: frameList.slice(0,8).map(f => ({ selector:selector(f), recognized:trustedFrame(f),
         accessible: !!f.contentDocument, bodyEditable: !!f.contentDocument?.body?.isContentEditable })),
       controls: [...describeSet(titles,'title'), ...describeSet(bodies,'body'), ...describeSet(actionButtons,'publish'),
-        ...describeSet(timers,'schedule'), ...describeSet(modes,'cover-mode'), ...describeSet(unknown,'unmatched')]
+        ...describeSet(timers,'schedule'), ...describeSet(modes,'cover-mode'),
+        ...describeSet(declarations.map(d=>d.el),'ai-declaration'), ...describeSet(unknown,'unmatched')]
     };
   }
   return { locate, reasons, snapshot, inEditor, accessible, needsLogin, visible, enabled, label, find, dialogs, frames,
-    publishButtons, scheduleButtons, dialogSelector, coverModes, coverConfirmation, fieldState, emptyField, promptLike, describe, sensitive, titleZone, isTitle, trustedFrame };
+    publishButtons, scheduleButtons, aiDeclarations, dialogSelector, coverModes, coverConfirmation, fieldState, emptyField, promptLike, describe, sensitive, titleZone, isTitle, trustedFrame };
 }
 module.exports = { createInspector };

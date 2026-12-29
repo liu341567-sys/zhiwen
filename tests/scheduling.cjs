@@ -135,9 +135,15 @@ const html = `<!doctype html><meta charset="utf-8">
   <div class="input-box"><textarea maxlength="64"></textarea></div>
   <div class="edui-editor"><iframe srcdoc="<body class=news-editor-pc contenteditable=true></body>"></iframe></div>
   <label class="cheetah-radio-wrapper"><input type="radio" name="mode" checked>无图</label>
+  <div>创作声明
+    <label class="cheetah-checkbox-wrapper"><span class="cheetah-checkbox">
+      <input type="checkbox" id="ai" onchange="window.changes=(window.changes||0)+1">
+    </span><span>采用AI生成内容<i>?</i></span></label>
+    <label><input type="checkbox" onclick="wrong()">来源说明</label>
+  </div>
   <div class="editor-component-operator">
     <button onclick="wrong()">立即发布</button><button onclick="wrong()">发 布</button>
-    <button data-testid="schedule-btn" onclick="document.getElementById('modal').hidden=false"><span>定时发布</span></button>
+    <button data-testid="schedule-btn" onclick="window.beforeDialog=document.getElementById('ai').checked;document.getElementById('modal').hidden=false"><span>定时发布</span></button>
   </div>
   <div class="cheetah-modal" role="dialog" hidden id="modal">定时发文
     CONTROLS
@@ -161,6 +167,7 @@ const html = `<!doctype html><meta charset="utf-8">
         (combo.length?[...combo].slice(-2).map(n=>parseInt(n.textContent)):[...document.querySelectorAll('select')].map(n=>+n.value))
         .map(v=>String(v).padStart(2,'0')).join(':');
       const body={stamp,opens:window.opens,title:document.querySelector('textarea').value,body:document.querySelector('iframe').contentDocument.body.innerText};
+      body.declaration=[window.beforeDialog,document.getElementById('ai').checked,window.changes||0];
       const payload=body.title==='整点任务1' ? new URLSearchParams({payload:JSON.stringify(body),
         timer_time:String(Date.parse(stamp+':00+08:00')/1000)}) : JSON.stringify(body);
       await fetch('/pcui/article/publish?callback=bjhpublish',{method:'POST',body:payload});
@@ -223,6 +230,7 @@ async function run() {
           let content=html.replace('CONTROLS',controls).replace('NOTICE',
             variant==='ambiguous'?'发布成功':i || variant==='mismatch'?'定时发布成功':'成功');
           if (variant==='missing') content=content.replace('<span>定时发布</span>','没有定时权限');
+          if (variant==='reset-declaration') content=content.replace('window.beforeDialog=',"document.getElementById('ai').checked=false;window.beforeDialog=");
           if (variant==='select-date-open') content=content.replace('.hidden=false"', '.hidden=false;openField(document.querySelector(\'.cheetah-select-selector\'))"');
           if (variant==='reset') content=content.replace('id="select-hour"','id="select-hour" onchange="this.value=0"');
           return new Response(content,{headers:{'Content-Type':'text/html;charset=UTF-8'}});
@@ -262,6 +270,7 @@ async function run() {
     await press('accounts');
     await page.check('#qs-page');
     await press('information');
+    await page.check('#qs-baijiahao-ai');
     await press('timeline');
     await press('sc-mode','interval');
     await press('sc-scope','shared');
@@ -300,12 +309,15 @@ async function run() {
     await press('review');
     await checkWidth();
     assert.equal(await page.getByText('已锁定',{exact:true}).count(),2);
+    assert.match(await page.locator('#qs-head').innerText(),/AI 声明已开启/);
     assert.deepEqual(await posts(),[]);
     assert.match(await button('confirm').innerText(),/确认平台定时 3 条/);
     await press('confirm');
     await page.locator('.pv-record').first().waitFor();
     const [batch]=(await studio('batches')).batches;
     const result=await waitFor(batch.id,['scheduled','scheduled','scheduled']);
+    assert.equal(batch.baijiahaoAI,true);
+    for (const post of await posts()) assert.deepEqual(post.declaration,[true,true,1]);
     assert.equal(await app.evaluate(()=>globalThis.scheduleLoads),4);
     assert.deepEqual(result.map(t=>time.format(t.scheduledAt)),['09:25','11:35','14:00'].map(v=>target+'T'+v));
     assert.deepEqual((await posts()).map(t=>[t.i,t.title,t.stamp]),result.map(t=>[accounts.findIndex(p=>p.id===t.profileId),t.title,time.format(t.scheduledAt)]));
@@ -366,13 +378,14 @@ async function run() {
     await app.evaluate(()=>{globalThis.variant='select-zero-batch';});
     const eight=Array.from({length:8},(_,i)=>'整点任务'+(i+1));
     const items=await studio('save',eight.map(title=>({kind:'article',title,body:'模拟整点排期'})));
-    const timed=await studio('preview',{articles:items.map(id=>({id,revision:1})),accounts:[accounts[1].id],mode:'round',
+    const timed=await studio('preview',{articles:items.map(id=>({id,revision:1})),accounts:[accounts[1].id],mode:'round',baijiahaoAI:true,
       schedule:{mode:'interval',scope:'shared',cap:0,date:target,time:'15:00',minutes:60,from:'00:00',to:'23:59'}});
     await studio('confirm',timed.id);
     const processed=await waitFor(timed.id,eight.map(()=>'scheduled'));
     assert.match(processed[0].receipt,/稿件/);
     assert.match(processed[1].receipt,/稿件/);
     assert.match(processed[2].receipt,/作品列表/);
+    for (const post of (await posts()).slice(7)) assert.deepEqual(post.declaration,[true,true,1]);
     assert.deepEqual((await posts()).slice(7).map(t=>[t.title,t.stamp,t.opens]),
       eight.map((title,i)=>[title,target+'T'+(15+i)+':00',1]));
     const scenarios=[
@@ -419,6 +432,17 @@ async function run() {
         assert.deepEqual(JSON.parse(await page.locator('#qs-report').inputValue()),detail);
       }
     }
+    // A dialog-triggered re-render that silently resets the declaration
+    // must stop before the final scheduled publish, even with the right time.
+    await app.evaluate(()=>{globalThis.variant='reset-declaration';});
+    const count=(await posts()).length;
+    const [ai]=await studio('save',[{title:'定时重置声明',kind:'article',body:'测试声明'}]);
+    const plan=await studio('preview',{articles:[{id:ai,revision:1}],accounts:[accounts[0].id],mode:'round',baijiahaoAI:true,
+      schedule:{mode:'once',scope:'account',cap:0,date:target,time:'23:37'}});
+    await studio('confirm',plan.id);
+    const [stopped]=await waitFor(plan.id,['blocked']);
+    assert.match(stopped.note,/AI 声明与计划不符/);
+    assert.equal((await posts()).length,count);
     assert.ok((await posts()).every(t=>t.url.includes('/pcui/article/publish')&&t.stamp));
     assert.deepEqual(errors,[]);
     console.log('Native editor scheduling: date portals, stale links, entrance animations, exact time, delayed and overlapping lists, bounded retries, scoped confirmation, calendar, diagnostics and ambiguous receipts passed.');

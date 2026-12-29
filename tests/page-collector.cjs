@@ -21,6 +21,7 @@ const sample = `<!doctype html><meta charset="UTF-8">
     id="PRIVATE_ID" class="FeEditorApp PRIVATE_CLASS" data-extra="PRIVATE_DATA"></div></div>
   <iframe id="ueditor_0" srcdoc="<body contenteditable='true'></body>"></iframe>
   <div id="bjhNewsCover"><div id="upload" aria-label="PRIVATE_ARIA">选择封面</div></div>
+  <label><input id="PRIVATE_AI" type="checkbox">采用AI生成内容</label>
   <div role="dialog" id="cover-choice" hidden>
     <div class="cheetah-upload-select"><span><input type="file" hidden></span>点击本地上传</div>
     <button id="cover-save" class="cheetah-btn-primary">确定 (1)</button>
@@ -98,6 +99,7 @@ async function run() {
     await page.keyboard.insertText('PRIVATE_TITLE');
     await page.frameLocator('iframe').locator('body').click();
     await page.keyboard.insertText('PRIVATE_BODY');
+    await page.check('#PRIVATE_AI');
     await page.locator('#upload').click();
     await page.evaluate(()=>document.getElementById('cover-choice').hidden=false);
     await page.locator('#cover-save').click();
@@ -108,6 +110,9 @@ async function run() {
     assert.ok(report.actions.some(x=>x.type==='input' && x.target.role==='title'));
     assert.ok(report.actions.some(x=>x.type==='input' && x.target.role==='body' && x.target.frame==='#ueditor_0'));
     assert.ok(report.actions.some(x=>x.type==='click' && x.target.role==='cover'));
+    assert.ok(report.actions.some(x=>x.type==='change' && x.target.role==='ai-declaration'));
+    assert.equal(report.page.controls.filter(c=>c.role==='ai-declaration').length,1);
+    assert.doesNotMatch(JSON.stringify(report),/PRIVATE_AI|采用AI生成内容/);
     assert.ok(report.actions.some(x=>x.target.role==='cover-confirm' && x.target.selection==='single'));
     assert.deepEqual(report.initial.fields,{title:'empty',body:'empty'});
     assert.deepEqual(report.page.fields,{title:'text',body:'text'});
@@ -169,6 +174,22 @@ async function run() {
     assert.equal((await standalone.report()).endReason,'submit-blocked');
     await web.click('#close-time');
     const inspect = () => web.evaluate('(' + inspectorCode + ').snapshot()');
+    // Ignore matching words in unrelated content, hidden templates and popups.
+    await web.evaluate(()=>{
+      document.getElementById('PRIVATE_AI').closest('label').remove();
+      document.body.insertAdjacentHTML('beforeend',
+        '<label><input type="checkbox">来源说明</label>'+
+        '<label hidden><input type="checkbox">采用AI生成内容</label>'+
+        '<div role="dialog"><label><input type="checkbox">采用AI生成内容</label></div>'+
+        '<div contenteditable="true"><label><input type="checkbox">采用AI生成内容</label></div>');
+    });
+    const readDeclarations=()=>web.evaluate('('+inspectorCode+').aiDeclarations().map(d=>[d.checked,d.disabled])');
+    assert.deepEqual(await readDeclarations(),[]);
+    await web.evaluate(()=>document.body.insertAdjacentHTML('beforeend',
+      '<label class="cheetah-checkbox-wrapper"><input hidden type="checkbox" checked>采用 AI 生成内容</label>'+
+      '<span role="checkbox" aria-checked="false" aria-disabled="true" aria-label="采用AI生成内容"></span>'+
+      '<label><span role="checkbox" aria-checked="mixed"></span>采用AI生成内容</label>'));
+    assert.deepEqual(await readDeclarations(),[[true,false],[false,true],[null,false]]);
     const draft = async html => {
       await web.evaluate(value=>{ document.querySelector('iframe').contentDocument.body.innerHTML=value; },html);
       return web.evaluate('(' + inspectorCode + ').fieldState(document.querySelector("iframe").contentDocument.body,"PRIVATE_BODY")');

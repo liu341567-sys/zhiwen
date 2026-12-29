@@ -11,7 +11,7 @@ const { version } = require('../../package.json');
 
 // This function runs only in an isolated world on a new Baijiahao editor.
 // The remote page gets no preload, IPC bridge, filesystem access or credentials.
-async function prepare(inspector, { url, title, body, headings = [], jpeg, target }, openSchedule) {
+async function prepare(inspector, { url, title, body, headings = [], jpeg, target, baijiahaoAI }, openSchedule) {
   const { visible, find, enabled, dialogs, label, coverModes, coverConfirmation, fieldState, emptyField } = inspector;
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   const unique = nodes => nodes.length === 1 ? nodes[0] : null;
@@ -60,6 +60,50 @@ async function prepare(inspector, { url, title, body, headings = [], jpeg, targe
   const coverOK = () => (!coverModes().length || selected(mode())) &&
     (jpeg ? loadedCover() && (!verifiedCover || verifiedCover === JSON.stringify(coverSource())) :
       !coverImage());
+
+  let declarationSeen = false;
+  function declaration() {
+    const found = inspector.aiDeclarations();
+    if (found.length>1) throw new Error('找到多个「采用 AI 生成内容」选项，无法确认 AI 声明。');
+    if (found.length) declarationSeen = true;
+    return found[0];
+  }
+  async function setDeclaration() {
+    if (baijiahaoAI == null) return; // Plans confirmed before this option existed.
+    mark('set-ai-declaration');
+    const control = await until(()=>{
+      if (dialogs().length) return false;
+      const field = declaration();
+      // An account without this option can still publish without a declaration.
+      if (!field && !baijiahaoAI && !declarationSeen) return {absent:true};
+      if (!field || field.checked==null) return false;
+      if (field.checked !== baijiahaoAI && field.disabled) throw new Error('百家号 AI 声明不可修改，请检查创作声明设置。');
+      return field;
+    },'未找到可读取的「采用 AI 生成内容」选项，请检查百家号创作声明。',5000);
+    if (control.absent) return;
+    if (control.checked !== baijiahaoAI) control.el.click();
+    // A controlled checkbox may be replaced or reverted after its click.
+    // Only read the new state from here on. Never toggle a second time.
+    mark('verify-ai-declaration');
+    let since = 0;
+    await until(()=>{
+      if (dialogs().length || declaration()?.checked !== baijiahaoAI) {
+        since = 0;
+        return false;
+      }
+      since ||= Date.now();
+      return Date.now()-since >= 300;
+    },'百家号 AI 声明未生效或需要额外确认，已停止发布。',3500);
+  }
+  function validateDeclaration() {
+    if (baijiahaoAI == null) return;
+    const field = declaration();
+    if (!field && !baijiahaoAI && !declarationSeen) return;
+    if (field?.checked !== baijiahaoAI) {
+      mark('verify-ai-declaration');
+      throw new Error('提交前 AI 声明与计划不符，已停止发布。');
+    }
+  }
 
   const levels = new Map(headings.map(h => [h.line,h.level]));
   const lines = body.split('\n');
@@ -297,9 +341,11 @@ async function prepare(inspector, { url, title, body, headings = [], jpeg, targe
     validateText();
     mark('check-cover');
     await uploadCover();
+    await setDeclaration();
     function validate() {
       validateText();
       if (!coverOK()) throw new Error('封面尚未就绪。');
+      validateDeclaration();
     }
     if (target) {
       const submit = await openSchedule(inspector,target,{until,check,mark,delay,unique,notices,validate});
@@ -441,7 +487,8 @@ async function attemptEditor(session, task, { cover, signal, beforeSubmit }, pre
       });
     });
     const target = task.scheduledAt == null ? null : timing.format(task.scheduledAt);
-    const data = { url, title: task.title, body: task.body, headings:task.headings, jpeg: cover?.toString('base64'), target };
+    const data = { url, title: task.title, body: task.body, headings:task.headings, jpeg: cover?.toString('base64'),
+      target, baijiahaoAI:task.baijiahaoAI };
     const writing = run('(' + prepare + ')(' + inspectorCode + ',' + JSON.stringify(data) + ',' + openSchedule + ')');
     const ready = await bounded(Promise.race([writing,replaced]), target ? 135000 : 95000);
     if (ready?.occupied && !previous && wc.getURL() === url && !wc.isLoadingMainFrame()) {

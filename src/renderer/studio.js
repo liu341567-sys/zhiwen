@@ -56,7 +56,8 @@ window.createStudioController = ({ api, notify, action }) => {
   let library = new Map(), accounts = new Map(), rows = [], filtered = [];
   const picks = { library:new Set(), article: new Set(), photos: new Set(), video: new Set() };
   const targets = new Set(), edits = new Map();
-  let spread = 'round', overrides = {}, addTopics = false, preview;
+  let spread = 'round', overrides = {}, addTopics = false, baijiahaoAI = false, preview;
+  const declaration = choice => choice == null ? '' : choice ? 'AI 声明已开启' : 'AI 声明未开启';
   const preflight=window.qiyePreflight;
   const covers=window.createCoverTools({root,esc,btn,attr,link,sub,thumb,row,request,guarded,commit:changePool});
   let common=covers.fresh(), issueFilter='', skipped=new Set();
@@ -112,6 +113,7 @@ window.createStudioController = ({ api, notify, action }) => {
   }
   function resetSearch() { query = ''; issueFilter=''; only = false; page = 0; folder = ''; }
   function resetBatch() {
+    baijiahaoAI = false;
     panel.reset(); plans.reset(); removed.clear(); approved.clear(); deferred.clear(); lastRemoval=[]; reviewFilter='';
     targets.clear(); edits.clear(); overrides = {}; common=covers.fresh(); skipped.clear(); addTopics = false; spread = 'round'; preview = null;
   }
@@ -270,7 +272,10 @@ window.createStudioController = ({ api, notify, action }) => {
       sub('标题 2–64 字，正文及话题最多 40,000 字。')+'</div>'+
       row((clean?status(clean+' 篇通过'):'')+(counts.all?status(counts.all+' 篇需留意','qs-problem'):''))) +
       '<div class="qs-rule">'+covers.render(common,articles)+
-      check('topics','在文末添加 #话题#',addTopics)+'</div>';
+      '<div class="qs-platform-settings" role="group" aria-label="百家号设置">'+
+      '<strong><img alt="" src="../assets/platforms/baijiahao.png">百家号设置</strong>'+
+      check('baijiahao-ai','采用 AI 生成内容',baijiahaoAI)+
+      check('topics','在文末添加 #话题#',addTopics)+sub('适用于本计划全部文章')+'</div></div>';
     get('filters').innerHTML=`<div class="qs-row qs-tools">${search('搜索标题、话题或编号')}
       ${row(filters.filter(([key,,n])=>n || !key || key===issueFilter).map(([key,name,n])=>btn('info-filter',name+' '+n,'cv-filter',
         attr(key)+' aria-pressed="'+(key===issueFilter)+'"')).join(''))}</div>`;
@@ -293,7 +298,7 @@ window.createStudioController = ({ api, notify, action }) => {
   async function makePreview(keepFilter = false) {
     const input = {
       articles: included().map(({ id, revision,cover,slot }) => ({ id,revision,edit:edits.get(id),batchCover:slot==null?'':cover })),
-      accounts: [...targets], mode: spread, overrides, addTopics, schedule:panel.current(), removed:[...removed],name:plans.name()
+      accounts: [...targets], mode: spread, overrides, addTopics, baijiahaoAI, schedule:panel.current(), removed:[...removed],name:plans.name()
     };
     preview = await request('preview', input);
     if (keepFilter) draw();
@@ -319,7 +324,7 @@ window.createStudioController = ({ api, notify, action }) => {
     const coverAction=bare&&!coverCount ? btn('cover-default',icon('plus')+'添加封面','button-secondary','data-pool="review"') : '';
     const method=timed?'平台定时':'立即发布';
     const heading=plans.name()||method;
-    const meta=[plans.name() && method,timed && '北京时间',
+    const meta=[plans.name() && method,timed && '北京时间',declaration(preview.baijiahaoAI),
       required?required+' 条需补图':bare?bare+' 条无封面':'',detail].filter(Boolean).join(' · ');
     get('head').innerHTML=pad('<div><h2>'+esc(heading)+'</h2>'+(meta?sub(meta):'')+'</div>'+row(coverAction+assignment))+
       (skipped.size?note('已跳过 '+skipped.size+' 篇。'):'')+
@@ -529,7 +534,7 @@ window.createStudioController = ({ api, notify, action }) => {
       get('filters').innerHTML = `<div class="qs-row qs-tools">${search('搜索标题或账号')}${check('only','只看异常',only)}</div>`;
     }
     get('list').innerHTML = (result.rows.map(historyRow).join('') || empty('没有符合条件的任务', '', link('reset','清空筛选'))) + paging(result.total);
-    footer(sub(current.timed?'平台定时 · 北京时间':'立即发布'), left ? btn('cancel','取消未提交')+
+    footer(sub([current.timed?'平台定时 · 北京时间':'立即发布',declaration(current.baijiahaoAI)].filter(Boolean).join(' · ')), left ? btn('cancel','取消未提交')+
       btn(paused?'resume':'pause',paused?'继续执行':'暂停计划',paused?'button-primary':'button-secondary')
       : primary('new-batch',icon('plus')+'新建发布'));
   }
@@ -796,6 +801,7 @@ window.createStudioController = ({ api, notify, action }) => {
       'verify-schedule':'核对平台时间','confirm-schedule':'提交定时任务','schedule-receipt':'等待平台定时回执',
       'existing-draft':'已有稿件保护，未提交', 'cover-required':'此页面要求封面，未提交',
       'check-headings':'正文或标题层级与核对稿不一致', 'fill-title':'填写标题', 'fill-body':'填写正文', 'check-cover':'核对封面模式',
+      'set-ai-declaration':'设置百家号 AI 声明','verify-ai-declaration':'核对百家号 AI 声明',
       'open-cover':'打开封面弹窗','upload-cover':'等待封面上传','check-cover-preview':'等待裁剪预览',
       'check-cover-confirm':'等待单图确认按钮','confirm-cover':'等待封面回显','check-publish':'核对发布条件'
     };
@@ -1217,6 +1223,7 @@ window.createStudioController = ({ api, notify, action }) => {
         case 'qs-cover': return selectCovers([...field.files]);
         case 'qs-repair-all': return repairView();
         case 'qs-topics': addTopics = field.checked; break;
+        case 'qs-baijiahao-ai': baijiahaoAI = field.checked; return;
         case 'qs-spread': {
           const previous = spread;
           spread = field.value;

@@ -76,7 +76,7 @@ function mountRecorder(inspector, version, nativeWindow) {
   const steps = [];
   const listeners = new Map();
   const signals = new AbortController();
-  const labels = {'schedule-open':'定时入口','schedule-field':'定时控件','schedule-day':'日期选项','schedule-option':'时间选项',title:'标题',body:'正文',publish:'发布',cover:'封面',file:'文件选择',button:'按钮',input:'输入框',choice:'选项',confirm:'确认','cover-confirm':'封面确认'};
+  const labels = {'ai-declaration':'AI 声明','schedule-open':'定时入口','schedule-field':'定时控件','schedule-day':'日期选项','schedule-option':'时间选项',title:'标题',body:'正文',publish:'发布',cover:'封面',file:'文件选择',button:'按钮',input:'输入框',choice:'选项',confirm:'确认','cover-confirm':'封面确认'};
   const events = {click:'点击',focusin:'聚焦',input:'输入',change:'更改'};
   const describePage = page => {
     if (page.match !== 'ready') return page.message;
@@ -100,7 +100,7 @@ function mountRecorder(inspector, version, nativeWindow) {
       const option = node.closest('[role=option],li,.cheetah-select-item-option,.ant-select-item-option');
       if (day || option) return {el:day || option,role:day?'schedule-day':'schedule-option'};
     }
-    const el = node.closest('button,a,[role=button],[role=tab],[role=radio],input,textarea,select,[contenteditable],label,' +
+    const el = node.closest('button,a,[role=button],[role=tab],[role=radio],[role=checkbox],input,textarea,select,[contenteditable],label,' +
       '.cheetah-tabs-tab,.cheetah-upload-select,.coverUploaderView .container,#bjhNewsCover span,#bjhNewsCover div,[data-testid=publish-btn],[data-testid=schedule-btn],.cheetah-select-selector,.ant-select-selector,' +
       '.editor-component-operator span,.editor-component-operator div');
     if (!el || el.matches('input[type=hidden]')) return null;
@@ -120,6 +120,8 @@ function mountRecorder(inspector, version, nativeWindow) {
       el.closest('.cheetah-modal,[role=dialog]')?.querySelector('.cheetah-upload-select,.choose-cover-local-upload')) role = 'cover-confirm';
     else if (/^(确认|确定|完成)$/.test(action)) role = 'confirm';
     else if (el.matches('input[type=file]')) role = 'file';
+    else if (el.matches('input[type=checkbox],label,[role=checkbox]') &&
+      inspector.aiDeclarations().some(c=>c.el===el || el.control===c.el || el.contains(c.el))) role='ai-declaration';
     else if (el.closest('#bjhNewsCover,.coverUploaderView,.cheetah-upload-select') || /^(单图|三图|无图|选择封面|本地图片|本地上传|正文\/本地上传)$/.test(action)) role = 'cover';
     else if (inspector.isTitle(el)) role = 'title';
     else if (el.isContentEditable) role = 'body';

@@ -18,6 +18,12 @@ function parse(row) {
   return { ...row, topics: JSON.parse(row.topics), files: JSON.parse(row.files), headings:JSON.parse(row.headings || '[]') };
 }
 
+// NULL is an older plan whose author never made a declaration choice.
+function readPlatformSettings(row) {
+  if (row.baijiahaoAI !== null) row.baijiahaoAI = row.baijiahaoAI === 1;
+  return row;
+}
+
 class Studio {
   constructor(path) {
     this.db = new DatabaseSync(path);
@@ -66,8 +72,12 @@ class Studio {
       // Historical matches now require explicit review. Per-batch uniqueness
       // and the durable submitting/verify states still guard against retries.
       this.db.exec('DROP INDEX IF EXISTS once_per_account');
-      if (!this.db.prepare('PRAGMA table_info(batches)').all().some(c=>c.name==='name')) {
+      const batchColumns = this.db.prepare('PRAGMA table_info(batches)').all().map(c=>c.name);
+      if (!batchColumns.includes('name')) {
         this.db.exec("ALTER TABLE batches ADD COLUMN name TEXT NOT NULL DEFAULT ''");
+      }
+      if (!batchColumns.includes('baijiahaoAI')) {
+        this.db.exec('ALTER TABLE batches ADD COLUMN baijiahaoAI INTEGER CHECK(baijiahaoAI IN (0,1))');
       }
       if (!columns.includes('scheduledAt')) this.db.exec('ALTER TABLE jobs ADD COLUMN scheduledAt INTEGER');
       if (!columns.includes('scheduleCap')) this.db.exec('ALTER TABLE jobs ADD COLUMN scheduleCap INTEGER NOT NULL DEFAULT 0');
@@ -205,7 +215,8 @@ class Studio {
     if (this.submitted(id)) return id;
     const time = Date.now();
     return this.transaction(() => {
-      this.db.prepare('INSERT INTO batches(id,created,name) VALUES(?,?,?)').run(id,time,plan.name || '');
+      this.db.prepare('INSERT INTO batches(id,created,name,baijiahaoAI) VALUES(?,?,?,?)')
+        .run(id,time,plan.name || '',plan.baijiahaoAI == null ? null : Number(plan.baijiahaoAI));
       const addDraft = this.db.prepare('INSERT INTO drafts VALUES(?,?,?,?,?)');
       const addHeadings = this.db.prepare('INSERT INTO draft_headings VALUES(?,?,?)');
       const addJob = this.db.prepare('INSERT INTO jobs(batch,mediaId,profileId,profileName,fingerprint,updated,scheduledAt,scheduleCap) VALUES(?,?,?,?,?,?,?,?)');
@@ -229,7 +240,7 @@ class Studio {
   next() {
     // An error belongs to one article. Only work still in flight owns the
     // account. Neither a failed task nor an uncertain click re-enters the queue.
-    const row = this.db.prepare(`SELECT j.*, d.title,d.body,h.headings,COALESCE(c.cover,d.cover) AS cover FROM jobs j JOIN batches b ON b.id=j.batch
+    const row = this.db.prepare(`SELECT j.*, b.baijiahaoAI,d.title,d.body,h.headings,COALESCE(c.cover,d.cover) AS cover FROM jobs j JOIN batches b ON b.id=j.batch
       JOIN drafts d ON d.batch=j.batch AND d.mediaId=j.mediaId
       LEFT JOIN draft_headings h ON h.batch=j.batch AND h.mediaId=j.mediaId
       LEFT JOIN job_covers c ON c.job=j.id
@@ -237,7 +248,7 @@ class Studio {
         SELECT 1 FROM jobs x WHERE x.profileId=j.profileId AND x.state IN ('preparing','submitting')
       ) ORDER BY j.id LIMIT 1`).get();
     if (row) row.headings = JSON.parse(row.headings || '[]');
-    return row;
+    return row && readPlatformSettings(row);
   }
   transition(id, from, state, note='', receipt='') {
     const r=this.db.prepare('UPDATE jobs SET state=?,note=?,receipt=?,updated=? WHERE id=? AND state=?')
@@ -253,7 +264,7 @@ class Studio {
     return JSON.parse(row.report);
   }
   batches() {
-    return this.db.prepare(`SELECT b.id,b.created,b.paused,b.name,count(*) AS total,
+    return this.db.prepare(`SELECT b.id,b.created,b.paused,b.name,b.baijiahaoAI,count(*) AS total,
       count(DISTINCT j.profileId) AS accounts,count(DISTINCT j.mediaId) AS articles,
       min(j.scheduledAt) AS firstAt,max(j.scheduledAt) AS lastAt,
       (SELECT title FROM drafts WHERE batch=b.id ORDER BY rowid LIMIT 1) AS firstTitle,
@@ -262,7 +273,7 @@ class Studio {
       sum(j.state='verify') AS uncertain,sum(j.state='blocked') AS blocked,
       sum(j.state='queued') AS queued,
       sum(j.state IN ('preparing','submitting')) AS running
-      FROM batches b JOIN jobs j ON j.batch=b.id GROUP BY b.id ORDER BY b.created DESC,b.rowid DESC`).all();
+      FROM batches b JOIN jobs j ON j.batch=b.id GROUP BY b.id ORDER BY b.created DESC,b.rowid DESC`).all().map(readPlatformSettings);
   }
   jobs({batch, page=0, search='', problems=false}) {
     const needle=text(search,200,'搜索内容');

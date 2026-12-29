@@ -25,6 +25,62 @@ function setup(t){
   return {store,queue,sent};
 }
 
+test('Baijiahao declaration is reviewed once, strictly boolean and independent from article identity',async t=>{
+  const {store,queue}=setup(t);
+  const ids=store.save([article(1),article(2)]);
+  const request=plan(ids,['A','B']);
+  for (const invalid of [1,'true',null,{}]) {
+    assert.throws(()=>queue.preview({...request,baijiahaoAI:invalid}),/AI 声明/);
+  }
+  const input={...request,baijiahaoAI:true};
+  const ticket=queue.preview(input);
+  assert.equal(ticket.baijiahaoAI,true);
+  input.baijiahaoAI=false;
+  assert.throws(()=>queue.confirm(ticket.id),/AI 声明/);
+  assert.equal(store.batches().length,0);
+  input.baijiahaoAI=true;
+  const delivered=[];
+  queue.deliver=async(task,ctx)=>{ctx.beforeSubmit();delivered.push(task.baijiahaoAI);return 'ok';};
+  queue.confirm({id:ticket.id,baijiahaoAI:false});
+  await queue.runner;
+  assert.deepEqual(delivered,[true,true,true,true]);
+  assert.equal(store.batches()[0].baijiahaoAI,true);
+  assert.equal(store.read(ids[0]).baijiahaoAI,undefined);
+  const next=queue.preview({...request,baijiahaoAI:false});
+  assert.equal(next.baijiahaoAI,false);
+  assert.ok(next.tasks.every(x=>x.previous && x.repeatToken));
+});
+
+test('declaration survives restart and retry, including off and pre-setting plans',t=>{
+  const directory=mkdtempSync(join(tmpdir(),'qiye-declaration-'));
+  const file=join(directory,'studio.sqlite');
+  let store=new Studio(file);
+  t.after(()=>{store.close();rmSync(directory,{recursive:true,force:true});});
+  store.enqueue('old',store.plan(plan(store.save([article(1)])),profiles));
+  store.db.exec('ALTER TABLE batches DROP COLUMN baijiahaoAI');
+  store.close();
+  store=new Studio(file);
+  assert.equal(store.batches()[0].baijiahaoAI,null);
+  store.control({action:'resume',batch:'old'});
+  const old=store.next();
+  assert.equal(old.baijiahaoAI,null);
+  store.transition(old.id,'queued','submitted');
+  for (const on of [true,false]) {
+    store.enqueue(String(on),store.plan({...plan(store.save([article(String(on))])),baijiahaoAI:on},profiles));
+  }
+  const blocked=store.next();
+  store.transition(blocked.id,'queued','blocked');
+  store.close();
+  store=new Studio(file);
+  assert.equal(store.next(),undefined);
+  store.control({batch:'true',id:blocked.id,action:'retry'});
+  store.control({batch:'true',action:'resume'});
+  assert.equal(store.next().baijiahaoAI,true);
+  store.transition(blocked.id,'queued','submitted');
+  store.control({batch:'false',action:'resume'});
+  assert.equal(store.next().baijiahaoAI,false);
+});
+
 test('same-account repeat consent is per task, never substitutes for a second batch confirmation',async t=>{
   const {store,queue,sent}=setup(t);
   const ids=store.save([article(1),article(2)]);
