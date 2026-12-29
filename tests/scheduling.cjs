@@ -19,6 +19,70 @@ const picker = `<div class="cheetah-picker"><input placeholder="选择日期" re
   <div hidden class="cheetah-picker-dropdown"><table><tr><td title="${target}" onclick="document.querySelector('.cheetah-picker input').value=this.title;document.querySelector('.cheetah-picker-dropdown').hidden=true">选日</td></tr></table></div>
   <div class="cheetah-select"><div class="cheetah-select-selector" onclick="openList(this,24,'点')"><span class="cheetah-select-selection-item">0点</span></div></div>
   <div class="cheetah-select"><div class="cheetah-select-selector" onclick="openList(this,60,'分')"><span class="cheetah-select-selection-item">0分</span></div></div>`;
+// The three readonly inputs link to zero-height listboxes inside portals.
+// A previous field's popup stays visible even while the next one is loading.
+const linked = ['date','hour','minute'].map(field=>
+  '<div class="cheetah-select"><div class="cheetah-select-selector" onclick="openField(this)">'+
+  '<input readonly role="combobox" id="select-'+field+'" aria-controls="'+field+'_list" aria-expanded="false">'+
+  '<span class="cheetah-select-selection-item">请选择</span></div></div>').join('');
+function openField(handle) {
+  const input=handle.querySelector('input'), field=input.id.slice(7);
+  const isMinute=field==='minute', mode=window.fixture;
+  if (input.getAttribute('aria-expanded')==='true') {
+    input.setAttribute('aria-expanded','false');
+    document.getElementById(field+'_list').parentElement.remove();
+    return;
+  }
+  input.setAttribute('aria-expanded','true');
+  const root=document.createElement('div');
+  root.className='cheetah-select-dropdown';
+  root.innerHTML='<div role="listbox" id="'+field+'_list" style="height:0;overflow:hidden"></div>'+
+    '<div class="rc-virtual-list-holder" style="height:110px;overflow:auto"></div>';
+  document.body.append(root);
+  if (isMinute) {
+    window.opens=(window.opens||0)+1;
+    root.firstElementChild.innerHTML='<div role="option" onclick="wrong()">25分</div>';
+    if (mode==='select-empty' || mode==='select-retry' && window.opens===1) return;
+    if (mode==='select-unlinked') input.removeAttribute('aria-controls');
+    if (mode==='select-delay' || mode==='select-ambiguous') {
+      if (mode==='select-ambiguous') input.removeAttribute('aria-controls');
+      const unrelated=document.createElement('div');
+      unrelated.className='cheetah-select-dropdown';
+      unrelated.innerHTML='<div class="cheetah-select-item-option" onclick="wrong()">25分</div>';
+      document.body.append(unrelated);
+    }
+  }
+  const render=()=>{
+    const values=field==='date' ? [window.tomorrow] : Array.from({length:isMinute?60:24},(_,i)=>i+(isMinute?'分钟':'时'));
+    for (const text of values) {
+      const option=document.createElement('div');
+      option.className='cheetah-select-item-option';
+      option.textContent=text;
+      if (mode==='select-disabled' && text==='25分钟') option.setAttribute('aria-disabled','true');
+      option.onclick=()=>{
+        if (option.hasAttribute('aria-disabled') || input.getAttribute('aria-expanded')==='false') return wrong();
+        input.value=text;
+        input.setAttribute('aria-expanded','false');
+        handle.querySelector('span').textContent=text;
+        if (field==='hour' && mode==='select-virtual') {
+          const next=document.getElementById('select-minute');
+          next.disabled=true;
+          setTimeout(()=>{next.disabled=false;},600);
+        }
+        if (isMinute) root.remove();
+        if (mode==='select-drift' && isMinute)
+          setTimeout(()=>document.querySelector('#select-hour + span').textContent='0时',350);
+      };
+      root.lastElementChild.append(option);
+    }
+  };
+  if (isMinute && mode==='select-virtual') {
+    const holder=root.lastElementChild;
+    holder.innerHTML='<div class="cheetah-select-item-option" style="height:240px">0分</div>';
+    holder.addEventListener('scroll',()=>{holder.replaceChildren();render();},{once:true});
+  } else if (isMinute && mode==='select-delay') setTimeout(render,300);
+  else render();
+}
 const html = `<!doctype html><meta charset="utf-8">
   <div class="input-box"><textarea maxlength="64"></textarea></div>
   <div class="edui-editor"><iframe srcdoc="<body class=news-editor-pc contenteditable=true></body>"></iframe></div>
@@ -46,9 +110,9 @@ const html = `<!doctype html><meta charset="utf-8">
     async function commit(){
       const combo=document.querySelectorAll('.cheetah-select-selection-item');
       const stamp=document.querySelector('#modal input').value+'T'+
-        (combo.length?[...combo].map(n=>parseInt(n.textContent)):[...document.querySelectorAll('select')].map(n=>+n.value))
+        (combo.length?[...combo].slice(-2).map(n=>parseInt(n.textContent)):[...document.querySelectorAll('select')].map(n=>+n.value))
         .map(v=>String(v).padStart(2,'0')).join(':');
-      const body={stamp,title:document.querySelector('textarea').value,body:document.querySelector('iframe').contentDocument.body.innerText};
+      const body={stamp,opens:window.opens,title:document.querySelector('textarea').value,body:document.querySelector('iframe').contentDocument.body.innerText};
       await fetch('/pcui/article/publish?callback=bjhpublish',{method:'POST',body:JSON.stringify(body)});
       document.getElementById('modal').hidden=true;
       const alert=document.createElement('div');alert.setAttribute('role','alert');
@@ -64,7 +128,7 @@ async function run() {
   const errors=[];
   let page;
   try {
-    await app.evaluate(({session},{url,partitions,html,picker,standard})=>{
+    await app.evaluate(({session},{url,partitions,html,picker,standard,linked,script,target})=>{
       globalThis.posts=[];
       globalThis.variant='normal';
       globalThis.scheduleLoads=0;
@@ -85,14 +149,16 @@ async function run() {
           if (variant==='normal' && ++globalThis.scheduleLoads===1) {
             return new Response('<script>location.reload()</script>',{headers:{'Content-Type':'text/html'}});
           }
-          let content=html.replace('CONTROLS',i ? picker : standard).replace('NOTICE',
+          const controls=variant.startsWith('select-') ?
+            linked+'<script>window.fixture="'+variant+'";window.tomorrow="'+target+'";'+script+'</script>' : i ? picker : standard;
+          let content=html.replace('CONTROLS',controls).replace('NOTICE',
             variant==='ambiguous'?'发布成功':i || variant==='mismatch'?'定时发布成功':'成功');
           if (variant==='missing') content=content.replace('<span>定时发布</span>','没有定时权限');
           if (variant==='reset') content=content.replace('id="select-hour"','id="select-hour" onchange="this.value=0"');
           return new Response(content,{headers:{'Content-Type':'text/html;charset=UTF-8'}});
         });
       });
-    },{url:EDITOR_URL,partitions:accounts.map(p=>partition(p.id)),html,picker,standard});
+    },{url:EDITOR_URL,partitions:accounts.map(p=>partition(p.id)),html,picker,standard,linked,script:openField.toString(),target});
     for(let i=0;i<200&&!page;i++){
       page=app.windows().find(p=>p.url().endsWith('/renderer/index.html'));
       if(!page) await new Promise(resolve=>setTimeout(resolve,50));
@@ -218,9 +284,44 @@ async function run() {
     await page.locator('.pv-record').first().waitFor();
     assert.ok(!(await studio('batches')).batches.some(b=>b.id===next.id));
     assert.equal((await posts()).length,7);
+    const scenarios=[
+      ['select-delay','10:25',1], ['select-unlinked','12:25',1], ['select-retry','13:25',2], ['select-virtual','14:25',1],
+      ['select-disabled','15:25',1,'目标选项已禁用'], ['select-drift','16:25',null,'提交前回读'],
+      ['select-ambiguous','17:25',1,'无法确定对应的下拉菜单'], ['select-empty','18:25',3,'选项未加载完成']
+    ];
+    for (const [variant,clock,attempts,reason] of scenarios) {
+      await app.evaluate((_,v)=>{globalThis.variant=v;},variant);
+      const title='定时选项'+variant, count=(await posts()).length;
+      const [id]=await studio('save',[{title,body:'测试私密正文',kind:'article'}]);
+      const ticket=await studio('preview',{articles:[{id,revision:1}],accounts:[accounts[1].id],mode:'round',
+        schedule:{mode:'once',scope:'account',cap:0,date:target,time:clock}});
+      await studio('confirm',ticket.id);
+      const [job]=await waitFor(ticket.id,[reason?'blocked':'scheduled']);
+      const sent=(await posts()).slice(count);
+      if (!reason) {
+        assert.deepEqual(sent.map(t=>[t.title,t.stamp,t.opens]),[[title,target+'T'+clock,attempts]]);
+        continue;
+      }
+      assert.deepEqual(sent,[]);
+      const detail=await studio('report',job.id), last=detail.actions.at(-1);
+      assert.equal(detail.phase,'prepare');
+      assert.equal(last.field,variant==='select-drift'?'hour':'minute');
+      assert.equal(last.attempt,attempts??undefined);
+      assert.ok(last.reason.includes(reason),last.reason);
+      assert.ok(!detail.actions.some(a=>a.step==='confirm-schedule'));
+      assert.doesNotMatch(JSON.stringify(detail),/定时选项|测试私密正文|百家号乙|https:|18:25/);
+      if (variant==='select-empty') {
+        assert.deepEqual(detail.actions.filter(a=>a.reason).map(a=>a.attempt),[1,2,3]);
+        await press('mode','history');
+        await press('pv-more',ticket.id);
+        await press('report',job.id);
+        assert.match(await page.locator('#qs-dialog').innerText(),/分钟 · 第 3 次选择 · 选项未加载完成/);
+        assert.deepEqual(JSON.parse(await page.locator('#qs-report').inputValue()),detail);
+      }
+    }
     assert.ok((await posts()).every(t=>t.url.includes('/pcui/article/publish')&&t.stamp));
     assert.deepEqual(errors,[]);
-    console.log('Native editor scheduling: exact time, scoped confirmation, calendar, guarded failures and ambiguous receipts passed.');
+    console.log('Native editor scheduling: exact time, delayed and overlapping lists, bounded retries, scoped confirmation, calendar, diagnostics and ambiguous receipts passed.');
   } catch (err) {
     if (page) console.error(errors,await page.locator('#qiye-studio').innerText({timeout:1000}).catch(()=>'')); throw err;
   } finally { await app.close(); }

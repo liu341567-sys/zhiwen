@@ -16,7 +16,7 @@ async function prepare(inspector, { url, title, body, headings = [], jpeg, targe
   const unique = nodes => nodes.length === 1 ? nodes[0] : null;
   const started = Date.now();
   const steps = [];
-  const mark = step => steps.push({step,elapsedMs:Date.now()-started});
+  const mark = (step, details) => steps.push({step,elapsedMs:Date.now()-started,...details});
   let draft, startedWriting = false;
   globalThis.qiyeDiagnostic = () => ({ page:inspector.snapshot(), actions:steps, draft, suppliedCover:!!jpeg });
   const check = () => {

@@ -16,7 +16,7 @@ async function openSchedule(inspector, target, {until,check,mark,delay,unique,no
   const matches = (kind,text) => {
     if (!text) return false;
     if (kind==='date') return matchesDate(text);
-    const parts = text.trim().match(kind==='hour' ? /^(\d{1,2})(点|时)?$/ : /^(\d{1,2})分?$/);
+    const parts = text.trim().match(kind==='hour' ? /^(\d{1,2})(点|时)?$/ : /^(\d{1,2})(?:分钟?)?$/);
     return !!parts && Number(parts[1])===(kind==='hour' ? hour : minute);
   };
   mark('open-schedule');
@@ -55,25 +55,52 @@ async function openSchedule(inspector, target, {until,check,mark,delay,unique,no
     const item = unique(find('.cheetah-select-selection-item,.ant-select-selection-item',el));
     return item ? label(item) || item.title : '';
   }
+  // Only these local, fixed reasons can be retried or included in a report.
+  // Page, login, draft and dialog guards must always abort immediately.
+  class SelectionError extends Error {
+    constructor(reason,retry = false) {
+      super(reason);
+      this.retry = retry;
+    }
+  }
+  const fields = {date:'日期',hour:'小时',minute:'分钟',time:'时间',combined:'日期和时间'};
+  const maxAttempts = 3;
+  const disabled = '[aria-disabled=true],[class*="cell-disabled"],[class*="option-disabled"],[class*="select-disabled"]';
+  const blocked = el => !enabled(el) || el.matches(':disabled') || !!el.closest(disabled);
+  const unavailable = el => el.matches('input[readonly]:not([role=combobox])') ?
+    el.matches(':disabled') || !!el.closest(disabled) :
+    blocked(el) || !!el.querySelector('input:disabled,[role=combobox][aria-disabled=true]');
+  async function waitFor(read,ms) {
+    const end = Date.now()+ms;
+    do {
+      guard();
+      const value = read();
+      if (value) return value;
+      await delay(100);
+    } while (Date.now()<end);
+    return null;
+  }
   function setNative(el,value) {
-    if (!enabled(el)) throw new Error('定时输入框不可用。');
+    if (blocked(el)) throw new SelectionError('输入框不可用');
     const proto = el.matches('select') ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
     Object.getOwnPropertyDescriptor(proto,'value').set.call(el,value);
     el.dispatchEvent(new Event('input',{bubbles:true}));
     el.dispatchEvent(new Event('change',{bubbles:true}));
-    if (!el.checkValidity()) throw new Error('目标时间超出账号允许范围。');
-  }
-  function blocked(el) {
-    return !enabled(el) || !!el.closest('[aria-disabled=true],[class*="cell-disabled"],[class*="option-disabled"],[class*="select-disabled"]');
+    if (!el.checkValidity()) throw new SelectionError('超出账号允许范围');
   }
   async function pickDate(el) {
     if (el.type === 'date') return setNative(el,ymd);
+    const panels = () => find('.cheetah-picker-dropdown,.ant-picker-dropdown,.cheetah-calendar-picker-container')
+      .filter(n=>!n.matches('[class*="dropdown-hidden"],[class*="-leave"]'));
+    const previous = new Set(panels());
     el.focus();
     el.click();
-    const picker = await until(()=>unique(find('.cheetah-picker-dropdown,.ant-picker-dropdown,.cheetah-calendar-picker-container')),
-      '未识别日期面板，请检查平台定时范围。',3500);
+    const picker = await waitFor(()=>unique(panels().filter(n=>!previous.has(n))),3200);
+    if (!picker) throw new SelectionError('日期面板未打开',true);
     for (let i=0;i<2;i++) {
       guard();
+      if (!await waitFor(()=>find('td[title],[role=gridcell][title],[data-date],.cheetah-picker-cell-in-view,.ant-picker-cell-in-view',picker).length,2500))
+        throw new SelectionError('日历未加载完成',true);
       const cells = find('td[title],[role=gridcell][title],[data-date]',picker);
       let candidates = cells.filter(n=>matchesDate(n.title || n.dataset.date));
       // Some versions expose a numeric day only. Never choose between
@@ -91,68 +118,164 @@ async function openSchedule(inspector, target, {until,check,mark,delay,unique,no
         valid[0].click();
         return;
       }
+      if (candidates.length) throw new SelectionError(valid.length ? '日期不唯一' : '目标日期已禁用');
       const next = unique(find('.cheetah-picker-header-next-btn,.ant-picker-header-next-btn',picker));
       if (i || !next || blocked(next)) break;
       next.click();
       await delay(350);
     }
-    throw new Error('目标日期不可选，未提交定时任务。');
+    throw new SelectionError('没有匹配的日期');
+  }
+  // Cheetah renders popup menus outside the dialog. A zero-height ARIA
+  // listbox and its visible virtual list are siblings in the same popup.
+  const popup = '.cheetah-select-dropdown,.ant-select-dropdown';
+  function menus() {
+    return find(popup+',[role=listbox]').filter(n=>!n.parentElement.closest(popup+',[role=listbox]') &&
+      !n.matches('[class*="dropdown-hidden"],[class*="-leave"]') && getComputedStyle(n).opacity!=='0');
+  }
+  function linkedMenus(el,previous) {
+    const ids = new Set();
+    for (const node of [el,...el.querySelectorAll('[aria-controls],[aria-owns]')]) {
+      for (const attr of ['aria-controls','aria-owns']) {
+        const value = node.getAttribute(attr);
+        if (value?.trim()) value.trim().split(/\s+/).forEach(id=>ids.add(id));
+      }
+    }
+    // Never fall back to a different open menu when a relationship exists.
+    const expanded = el.matches('[aria-expanded=true]') || el.querySelector('[aria-expanded=true]');
+    return menus().filter(menu=>{
+      if (!ids.size) return !previous.has(menu);
+      if (previous.has(menu) && !expanded) return false;
+      return ids.has(menu.id) || [...menu.querySelectorAll('[id]')].some(n=>ids.has(n.id));
+    });
+  }
+  function toggle(el) {
+    const handle = el.querySelector('.cheetah-select-selector,.ant-select-selector') || el;
+    for (const event of ['mousedown','mouseup','click'])
+      handle.dispatchEvent(new MouseEvent(event,{bubbles:true,button:0,cancelable:true}));
+  }
+  async function choose(kind,el,attempt) {
+    const native = el.matches('select');
+    const previous = new Set(native ? [] : menus());
+    if (!native) toggle(el);
+    let menu, holder, seen = false, ambiguous = false, moves = 0;
+    const read = () => {
+      if (controls()[kind]!==el) throw new SelectionError('控件已刷新',true);
+      if (unavailable(el)) throw new SelectionError('控件已禁用');
+      if (native) return [...el.options];
+      const candidates = linkedMenus(el,previous);
+      ambiguous = candidates.length>1;
+      menu = unique(candidates);
+      if (!menu || menu.matches('[aria-busy=true]')) return [];
+      const options = find('.cheetah-select-item-option,.ant-select-item-option',menu);
+      if (options.length) return options;
+      return find('[role=option],li',menu).filter(n=>{
+        const list = n.closest('[role=listbox]');
+        return !list || list.getBoundingClientRect().height>0;
+      });
+    };
+    // Wait for real options, not just the popup shell. Re-read on each
+    // poll so replaced menus, partial lists and virtual rows can settle.
+    const start = Date.now();
+    do {
+      guard();
+      const options = read();
+      seen ||= options.length>0;
+      const matching = options.filter(n=>matches(kind,label(n)));
+      if (matching.length>1) throw new SelectionError('匹配到多个选项');
+      if (matching.length) {
+        const option = matching[0];
+        if (blocked(option)) throw new SelectionError('目标选项已禁用');
+        if (native) setNative(el,option.value);
+        else option.click();
+        return;
+      }
+      const scroller = menu?.querySelector('[class*="virtual-list-holder"]:not([class*="inner"])');
+      if (scroller && options.length && moves<65 && scroller.clientHeight>0) {
+        if (holder!==scroller) {
+          holder=scroller;
+          holder.scrollTop=0;
+        } else if (holder.scrollTop+holder.clientHeight<holder.scrollHeight-1) {
+          holder.scrollTop+=Math.max(24,holder.clientHeight-24);
+          moves++;
+        }
+      }
+      await delay(100);
+    } while (Date.now()-start<3000+moves*100);
+    guard();
+    if (ambiguous) throw new SelectionError('无法确定对应的下拉菜单');
+    const reason = !native && !menu ? '下拉菜单未打开' : !seen ? '选项未加载完成' : '没有匹配的选项';
+    // Close only the current field's popup before retrying. Escape could
+    // dismiss the entire dialog. The platform submit is outside this loop.
+    if (attempt<maxAttempts && menu && controls()[kind]===el && !unavailable(el) &&
+        unique(linkedMenus(el,previous))===menu) {
+      toggle(el);
+      await waitFor(()=>!menus().includes(menu),600);
+    }
+    throw new SelectionError(reason,true);
+  }
+  function correct(kind,el) {
+    if (!el || unavailable(el)) return false;
+    if (el.matches('select') && (!el.selectedOptions.length || blocked(el.selectedOptions[0]))) return false;
+    if (kind==='combined') return selected(el)===target;
+    if (kind==='time') return selected(el)===hm;
+    return matches(kind,selected(el));
   }
   async function pick(kind) {
-    guard();
-    const el = controls()[kind];
-    const failure = '百家号未提供所选' + ({date:'日期',hour:'小时',minute:'分钟'})[kind] + '，请调整时间或检查平台限制。';
-    if (!el) throw new Error('未识别唯一的定时控件。');
-    if (blocked(el) && !(el.readOnly && !el.disabled && el.getAttribute('aria-disabled')!=='true' && kind==='date')) throw new Error(failure);
-    if (matches(kind,selected(el))) return;
-    if (el.matches('select')) {
-      const option = unique([...el.options].filter(n=>!n.disabled && matches(kind,n.textContent)));
-      if (!option) throw new Error(failure);
-      setNative(el,option.value);
-    } else if (kind==='date' && el.matches('input:not([role=combobox])')) {
-      await pickDate(el);
-    } else {
-      const handle = el.querySelector('.cheetah-select-selector,.ant-select-selector') || el;
-      for (const event of ['mousedown','mouseup','click']) handle.dispatchEvent(new MouseEvent(event,{bubbles:true,button:0,cancelable:true}));
-      const dropdown = await until(()=>unique(find('.cheetah-select-dropdown,.ant-select-dropdown').filter(n=>
-        !n.matches('[class*="dropdown-hidden"]'))) || unique(find('[role=listbox]')),
-      '未能打开定时时间选项。',3200);
-      const scroller = dropdown.querySelector('.rc-virtual-list-holder,.cheetah-select-virtual-list-holder,[class*="virtual-list-holder"]:not([class*="inner"])');
-      if (scroller) { scroller.scrollTop=0; await delay(100); }
-      let chosen;
-      for (let i=0;i<65;i++) {
-        guard();
-        const options = find('.cheetah-select-item-option,.ant-select-item-option',dropdown);
-        chosen = unique((options.length ? options : find('[role=option],li',dropdown)).filter(n=>
-          !blocked(n) && matches(kind,label(n))));
-        if (chosen || !scroller || scroller.scrollTop+scroller.clientHeight>=scroller.scrollHeight-1) break;
-        scroller.scrollTop += Math.max(24,scroller.clientHeight-24);
-        await delay(90);
+    for (let attempt=1;attempt<=maxAttempts;attempt++) {
+      guard();
+      validate();
+      mark('set-schedule',{field:kind,attempt});
+      try {
+        // Changing the date or hour can temporarily disable the next field.
+        const el = await waitFor(()=>{
+          const control = controls()[kind];
+          return control && !unavailable(control) && control;
+        },2000);
+        if (!el && controls()[kind]) throw new SelectionError('控件已禁用');
+        if (!el) throw new SelectionError('未识别到唯一控件',true);
+        if (correct(kind,el)) return;
+        if (kind==='combined' || kind==='time') setNative(el,kind==='combined' ? target : hm);
+        else if (kind==='date' && el.matches('input:not([role=combobox])')) await pickDate(el);
+        else await choose(kind,el,attempt);
+        if (!await waitFor(()=>correct(kind,controls()[kind]),2500))
+          throw new SelectionError('回读与排期不符',true);
+        await delay(230);
+        return;
+      } catch (error) {
+        if (!(error instanceof SelectionError)) throw error;
+        mark('set-schedule',{field:kind,attempt,reason:error.message});
+        if (!error.retry || attempt===maxAttempts)
+          throw new Error('百家号定时'+fields[kind]+'选择失败（'+error.message+'），未提交。');
+        await delay(250);
       }
-      if (!chosen) throw new Error(failure);
-      chosen.click();
     }
-    await until(()=>matches(kind,selected(controls()[kind])),failure,3000);
-    await delay(230);
   }
 
   mark('set-schedule');
-  await until(()=>controls().combined || controls().date,'未识别定时日期输入框。',3500);
-  if (controls().combined) setNative(controls().combined,target);
+  const initial = await waitFor(()=>controls().combined || controls().date,3500);
+  if (!initial) {
+    mark('set-schedule',{field:'date',reason:'未识别到日期控件'});
+    throw new Error('未识别定时日期输入框。');
+  }
+  if (controls().combined) await pick('combined');
   else {
     await pick('date');
-    if (controls().time) setNative(controls().time,hm);
+    if (controls().time) await pick('time');
     else { await pick('hour'); await pick('minute'); }
   }
   function verifiedButton() {
     guard();
     validate();
     const c = controls();
-    const good = c.combined ? selected(c.combined)===target :
-      matches('date',selected(c.date)) && (c.time ? selected(c.time)===hm :
-        matches('hour',selected(c.hour)) && matches('minute',selected(c.minute)));
+    const kinds = c.combined ? ['combined'] : c.time ? ['date','time'] : ['date','hour','minute'];
+    const mismatch = kinds.find(kind=>!correct(kind,c[kind]));
+    if (mismatch) {
+      mark('verify-schedule',{field:mismatch,reason:'提交前回读与排期不符或控件不可用'});
+      throw new Error('百家号定时'+fields[mismatch]+'无法核实，未提交。');
+    }
     const button = unique(find('button',modal).filter(n=>exact(label(n)) && enabled(n)));
-    if (!good || !button || find('[aria-invalid=true],.cheetah-form-item-explain-error,input:invalid',modal).length ||
+    if (!button || find('[aria-invalid=true],.cheetah-form-item-explain-error,input:invalid',modal).length ||
         /验证码|安全验证|立即发布|声明原创|授权协议/.test(label(modal))) {
       throw new Error('定时日期、时分或确认按钮无法核实，未提交。');
     }

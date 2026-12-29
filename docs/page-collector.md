@@ -50,6 +50,7 @@
 | `page.scheduleEntries`、`page.scheduleControls`、`page.scheduleMenus` | 定时入口、弹窗控件、当前可见的日期或时间下拉菜单。只记录结构，方便核对脚本定位 |
 | `page.controls`、`page.frames` | 控件类别、受限 CSS 定位符、是否可编辑、框架可访问性、封面模式等。不能安全提取的定位符留空 |
 | `actions` | 后台执行步骤，或手动记录的点击、聚焦、输入及更改类型和相对时间。手动记录最多 2 分钟或 100 步 |
+| `actions[].field`、`attempt`、`reason` | 0.3.49 起，后台定时操作可记录控件名称、选择次数和预设失败原因。日期为 `date`，小时为 `hour`，分钟为 `minute`，组合输入框为 `time` 或 `combined`。提交前核对时不计次数。不会记录具体排期或菜单原文。 |
 | `draft`、`suppliedCover` | 后台检查时的标题、正文、已有封面状态，以及本次任务是否配图。`matches` 表示与核对稿相符。其他状态包括空白、空白字符、提示、文字、媒体或链接 |
 | `editorAttempt` | 0.3.42 起，1 为首次新建，2 为另开的独立窗口。0.3.47 起，`reopenReason` 区分首次加载失败（`load`）和发现旧稿（`existing-draft`）。`elapsedMs` 和 `actions` 对应最后一次打开的页面 |
 | `navigation`、`previousNavigation` | 本次及首次窗口的主页面记录。包括跳转次数 `redirects`、刷新次数 `reloads`、HTTP 状态 `httpStatus`、最近的网络错误码 `lastNetError`。从窗口启动到页面加载和编辑器就绪的耗时分别为 `loadMs` 和 `editorReadyMs`，单位为毫秒，未完成时对应字段可为空。 |
