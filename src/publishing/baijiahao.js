@@ -2,6 +2,8 @@
 
 const { ORIGIN, EDITOR_URL } = require('./plan');
 const { inspectorCode } = require('./page-scripts');
+const { openSchedule } = require('./schedule-dialog');
+const timing = require('./schedule');
 const { version } = require('../../package.json');
 
 function isNewArticle(raw) {
@@ -16,7 +18,7 @@ function isNewArticle(raw) {
 
 // This function runs only in an isolated world on a new Baijiahao editor.
 // The remote page gets no preload, IPC bridge, filesystem access or credentials.
-async function prepare(inspector, { url, title, body, headings = [], jpeg }) {
+async function prepare(inspector, { url, title, body, headings = [], jpeg, target }, openSchedule) {
   const { visible, find, enabled, dialogs, label, coverModes, coverConfirmation, fieldState, emptyField } = inspector;
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   const unique = nodes => nodes.length === 1 ? nodes[0] : null;
@@ -258,6 +260,10 @@ async function prepare(inspector, { url, title, body, headings = [], jpeg }) {
     if (!empty(draft) && !restored(draft)) protectDraft(draft);
     if (field.maxLength > 0 && title.length > field.maxLength) throw new Error('标题超出平台长度限制。');
     if (!jpeg && (modernCover() || coverModes().length) && !mode()) throw new Error(missingCover());
+    if (target) {
+      mark('find-schedule');
+      await until(()=>unique(inspector.scheduleButtons()),'未识别唯一的定时发布入口，请检查账号权限或采集页面。',4000);
+    }
     await delay(300);
     const stable = checkFields(field,editor);
     if (restored(draft) && restored(stable)) {
@@ -285,6 +291,14 @@ async function prepare(inspector, { url, title, body, headings = [], jpeg }) {
     function validate() {
       validateText();
       if (!coverOK()) throw new Error('封面尚未就绪。');
+    }
+    if (target) {
+      const submit = await openSchedule(inspector,target,{until,check,mark,delay,unique,notices,validate});
+      globalThis.submitReviewedArticle = async () => {
+        delete globalThis.submitReviewedArticle;
+        try { return await submit(); } catch (error) { return {error:error.message}; }
+      };
+      return {ready:true};
     }
     mark('check-publish');
     await until(() => !dialogs().length && publishButton(), '发布按钮不可用，请检查封面、平台必填项与发文权限。');
@@ -325,12 +339,27 @@ async function prepare(inspector, { url, title, body, headings = [], jpeg }) {
   }
 }
 
-function readReceipt(raw) {
+function readReceipt(raw, scheduledAt = null, conflict = () => null) {
   if (typeof raw !== 'string' || raw.length > 256000) return null;
   try {
     const json = raw.trim().match(/^bjhpublish\s*\(([\s\S]*)\)\s*;?$/)?.[1] || raw;
     const result = JSON.parse(json);
-    if (result?.errno !== 0) return null;
+    if (result?.errno !== 0) return scheduledAt !== null && result?.errno != null ? conflict() : null;
+    if (scheduledAt !== null) {
+      const info = result.ret ?? result.data;
+      if (!info) return null;
+      if ([false,0,'0','false'].includes(info.is_scheduled) ||
+          /^(fail(ed|ure)?|error|cancel(l)?ed|published|draft|rejected)$/i.test(info.status)) return conflict();
+      const values = [info.schedule_time, info.scheduled_at, info.timer_publish_time, info.timed_publish_time]
+        .filter(value=>value!=null);
+      if (!values.length && (info.is_scheduled === 1 || info.status === 'scheduled')) values.push(info.publish_time);
+      if (!values.length) return null;
+      for (const value of values) {
+        const ms = /^\d{10}(\d{3})?$/.test(String(value)) ? Number(value)*(String(value).length===10 ? 1000 : 1) :
+          timing.parse(String(value).replace(' ','T').replace(/(\d\d:\d\d):00$/,'$1'));
+        if (ms !== scheduledAt) return conflict();
+      }
+    }
     const id = result.ret?.article_id ?? result.data?.article_id;
     return (typeof id === 'string' || Number.isSafeInteger(id)) && /^[a-zA-Z0-9_-]{1,64}$/.test(id)
       ? '百家号稿件 ' + id : '百家号发布接口已接收';
@@ -340,7 +369,7 @@ function readReceipt(raw) {
 // Passive fallback for editors that redirect immediately on success. Only the
 // exact publish POST in this dedicated view can count. Never inspect drafts,
 // cookies, request payloads or responses from other tabs.
-async function watchReceipt(wc) {
+async function watchReceipt(wc, scheduledAt) {
   const dev = wc.debugger;
   let armed = false;
   let resolve;
@@ -358,7 +387,8 @@ async function watchReceipt(wc) {
     } else if (method === 'Network.loadingFinished' && requests.get(id)) {
       requests.delete(id);
       dev.sendCommand('Network.getResponseBody', { requestId: id }).then(({ body, base64Encoded }) => {
-        const receipt = readReceipt(base64Encoded ? Buffer.from(body, 'base64').toString('utf8') : body);
+        const receipt = readReceipt(base64Encoded ? Buffer.from(body, 'base64').toString('utf8') : body,scheduledAt,
+          () => resolve({ conflict:true }));
         if (receipt) resolve({ receipt });
       }).catch(() => {});
     }
@@ -376,6 +406,7 @@ async function watchReceipt(wc) {
 
 const reopen = Symbol('occupied editor before writing');
 async function deliverArticle(session, task, options) {
+  if (task.scheduledAt != null) timing.validate(task.scheduledAt);
   const first = await attemptEditor(session, task, options, false);
   // Only retry a read-only inspection. Each attempt owns its window and
   // shares the account session without clearing drafts, storage or cookies.
@@ -421,12 +452,13 @@ async function attemptEditor(session, task, { cover, signal, beforeSubmit }, alt
     const url = wc.getURL();
     if (!isNewArticle(url)) throw new Error('未进入新建文章页，请在对应环境检查登录或验证状态。');
     phase = 'prepare';
-    const data = { url, title: task.title, body: task.body, headings:task.headings, jpeg: cover?.toString('base64') };
-    const ready = await bounded(run('(' + prepare + ')(' + inspectorCode + ',' + JSON.stringify(data) + ')'), 95000);
+    const target = task.scheduledAt == null ? null : timing.format(task.scheduledAt);
+    const data = { url, title: task.title, body: task.body, headings:task.headings, jpeg: cover?.toString('base64'), target };
+    const ready = await bounded(run('(' + prepare + ')(' + inspectorCode + ',' + JSON.stringify(data) + ',' + openSchedule + ')'), target ? 135000 : 95000);
     if (ready?.occupied && !alternate && wc.getURL() === url && !wc.isLoadingMainFrame()) return reopen;
     if (ready?.occupied && alternate) throw new Error('两个新建入口都恢复了稿件。' + ready.error);
     if (!ready?.ready) throw new Error(ready?.error || '未能准备文章。');
-    observe = await bounded(watchReceipt(wc), 5000);
+    observe = await bounded(watchReceipt(wc,task.scheduledAt), 5000);
     if (wc.getURL() !== url || wc.isLoadingMainFrame()) throw new Error('发布页面已改变。');
     beforeSubmit();
     phase = 'submit';
@@ -436,9 +468,12 @@ async function attemptEditor(session, task, { cover, signal, beforeSubmit }, alt
     const navigated = new Promise(resolve => wc.once('did-navigate', () => resolve(null)));
     const click = run('globalThis.submitReviewedArticle()').catch(() => null);
     const result = await bounded(Promise.race([click, observe.received, navigated]), 29000);
-    if (result?.receipt) return result.receipt;
+    const receipt = message => target ? {scheduledAt:task.scheduledAt,message} : message;
+    if (result?.receipt && !target) return receipt(result.receipt);
     const late = await bounded(Promise.race([observe.received, new Promise(resolve => setTimeout(resolve, 1300))]), 2500);
-    if (late?.receipt) return late.receipt;
+    if (late?.conflict) throw new Error('平台返回的状态或定时时间与本次排期不符。');
+    if (late?.receipt) return receipt(late.receipt);
+    if (result?.receipt) return receipt(result.receipt);
     throw new Error(result?.error || '发布页已跳转，回执不明。');
   } catch (error) {
     // Collect only the typed snapshot, never an exception payload, raw DOM,

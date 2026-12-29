@@ -216,6 +216,7 @@ async function run() {
     await page.check('#qs-topics');
     await selectFile('cover-default', path.join(root,'src/assets/qiye.png'));
     await page.locator('#qs-head img.qs-cover-view').waitFor();
+    await press('timeline');
     await press('review');
     await page.locator('#qs-spread').selectOption('all');
     await page.waitForFunction(() => document.querySelectorAll('#qs-list .qs-entry').length === 6);
@@ -323,6 +324,7 @@ async function run() {
     await press('accounts');
     await page.locator('[data-pick]').first().check();
     await press('information');
+    await press('timeline');
     await press('review');
     assert.ok((await button('confirm').innerText()).includes('42 条'));
     const geometry = await page.locator('#publishing-view').evaluate(el => ({
@@ -421,6 +423,7 @@ async function run() {
     await page.locator('#qs-body').evaluate(el=>el.setSelectionRange(el.value.indexOf('第二节'),el.value.indexOf('第二节')));
     await page.locator('[data-do=heading][data-id="2"]').click();
     await press('save');
+    await press('timeline');
     await press('review');
     await press('inspect');
     assert.equal(await page.locator('#qs-dialog .qs-body h2').innerText(),'第二节');

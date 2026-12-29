@@ -8,9 +8,11 @@ window.createStudioController = ({ api, notify, action }) => {
   const request = (name, input) => api.studio(name, input);
   const { analyzeArticle, normalizeTopics, parseBody, bodySource, TITLE_LIMIT, BODY_LIMIT } = window.articleMetadata;
   const kinds = { article: '文章库', photos: '图文库', video: '视频库' };
-  const modes = { library: '素材库', send: '新建发布', history: '发布记录' };
-  const steps = ['选素材', '平台与账号', '必填信息', '核对任务'];
+  const modes = { library: '素材库', send: '新建发布', calendar:'发布日历', history: '发布记录' };
+  const steps = ['选素材', '平台与账号', '必填信息', '发布排期', '核对任务'];
+  const timing = window.qiyeSchedule;
   const icons = {
+    calendar:'M4 5h16v16H4zM8 3v4m8-4v4M4 10h16m-12 4h2m4 0h2m-8 3h2',
     library: 'M3 4h5v16H3zM8 6h5v14H8zM14 5l4-1 4 15-4 1z', send: 'm21 3-6 18-4-8-8-4ZM11 13 21 3',
     history: 'M3 10a9 9 0 1 1 2 8M3 5v5h5M12 7v5l3 2',
     up: 'M12 16V3m-5 5 5-5 5 5M4 14v6h16v-6', plus: 'M5 12h14M12 5v14',
@@ -58,6 +60,9 @@ window.createStudioController = ({ api, notify, action }) => {
   const chosen = () => step === 1 && mode === 'send' ? targets : picks[kind];
   const selectedArticles = () => [...picks.article].map(id => library.get(id));
   const thumbnails = new Map();
+  const panel = window.createSchedulePanel({get,esc,row,btn,link,primary,attr,option,check,sub,pad,footer,
+    openModal,request,notify,dialog,icon,search,listCalendar});
+  let jobRows = new Map();
 
   function loadThumbnails() {
     for (const img of root.querySelectorAll('[data-thumb]:not([src])')) {
@@ -89,6 +94,7 @@ window.createStudioController = ({ api, notify, action }) => {
   }
   function resetSearch() { query = ''; only = false; page = 0; folder = ''; }
   function resetBatch() {
+    panel.reset();
     targets.clear(); edits.clear(); overrides = {}; fallbackCover = ''; addTopics = false; spread = 'round'; preview = null;
   }
   function updateCount(batches) {
@@ -127,10 +133,18 @@ window.createStudioController = ({ api, notify, action }) => {
     historyToken++;
     if (mode === 'history') return void history().catch(errorMessage);
     get('filters').dataset.history = '';
+    if (mode === 'calendar') {
+      const token=historyToken;
+      return void panel.calendar(()=>token===historyToken,query).catch(errorMessage);
+    }
     if (step === 0) libraryPage();
     else if (step === 1) accountsPage();
     else if (step === 2) informationPage();
-    else reviewPage();
+    else if (step === 3) {
+      const ids=[...targets];
+      panel.render(selectedArticles().flatMap(({id},i)=>(spread==='all' ? ids : [overrides[id] || ids[i%ids.length]])
+        .map(profileId=>({profileId,mediaId:id}))),spread);
+    } else reviewPage();
     loadThumbnails();
   }
   function paging(total) {
@@ -223,53 +237,80 @@ window.createStudioController = ({ api, notify, action }) => {
         <span class="qs-copy"><span class="qs-name">${esc(x.title)}</span>${sub([x.characters + ' 字' + structure(x.headingCount), x.cover ? '独立封面' : fallbackCover ? '共用封面' : '无封面', ...x.topics.map(t => '#' + t)].join(' · '))}</span></div>
         ${status(x.problem || (edits.has(x.id) ? '本批已调整' : '沿用素材'), x.problem ? 'qs-problem' : '')}${link('tune','调整',x.id)}</div>`,
       empty('没有匹配的稿件', '', link('reset', '清空筛选')));
-    footer('共 ' + count(articles.length) + ' 篇 · ' + count(targets.size) + ' 个账号', btn('back','上一步') + primary('review','核对任务' + icon('go'), !!missing));
+    footer('共 ' + count(articles.length) + ' 篇 · ' + count(targets.size) + ' 个账号', btn('back','上一步') + primary('timeline','发布排期' + icon('go'), !!missing));
   }
   async function makePreview(keepFilter = false) {
     const input = {
       articles: selectedArticles().map(({ id, revision }) => ({ id, revision, edit: edits.get(id) })),
-      accounts: [...targets], mode: spread, overrides, addTopics, fallbackCover
+      accounts: [...targets], mode: spread, overrides, addTopics, fallbackCover, schedule:panel.current()
     };
     preview = await request('preview', input);
     if (keepFilter) draw();
-    else show('send', 3);
+    else { panel.resetReview(); show('send', 4); }
   }
   function reviewPage() {
     const tasks = preview.tasks;
     const total = tasks.length;
     const used = new Set(tasks.map(x => x.profileId)).size;
     const duplicates = tasks.filter(x => x.duplicate).length;
+    const timed = tasks[0]?.scheduledAt != null;
+    const issues = tasks.filter(x=>x.issue).length;
     const bare = tasks.filter(x => !x.cover).length;
     const assignment = targets.size > 1 ? `<select id="qs-spread" aria-label="分配方式">
        ${option('round','账号轮流发 · 每篇一次',spread)}${option('all','每个账号都发全部文章',spread)}</select>` : logo;
     const detail = spread === 'all' ? '每个账号都会发布相同的一组文章。请确认平台允许重复分发。' :
       '每篇仅投一个账号。可为单篇更换账号。' + (targets.size > used ? '另有 ' + (targets.size - used) + ' 个账号未分配到文章。' : '');
-    get('head').innerHTML = pad('<div><h2>核对任务</h2>' + sub(detail) + '</div>' + assignment) +
+    get('head').innerHTML = pad('<div><h2>'+(timed?'核对平台定时 · 北京时间':'核对任务')+'</h2>' + sub(detail) + '</div>' + assignment) +
       (bare ? '<div class="qs-rule"><div class="qs-summary">' + sub(bare + ' 条未配封面，账号仅支持单图或三图时会暂停。') +
         btn('cover-default','选择共用封面') + '</div></div>' : '') +
-      (duplicates ? note(duplicates + ' 条任务在同一环境已有记录。请更换账号或返回移除重复素材。') : '');
-    get('filters').innerHTML = `<div class="qs-row qs-tools">${search('搜索文章、账号或编号')}${check('only','只看重复',only)}</div>`;
-    paginate(tasks.filter(t => (!only || t.duplicate) && matches(t.mediaId, t.title, t.profileName, t.profileId)), t =>
-      `<div class="qs-entry"><div class="qs-item">${badge('article')}<div class="qs-copy"><span class="qs-name">${esc(t.title)}</span>
+      (duplicates ? note(duplicates + ' 条任务在同一环境已有记录。请更换账号或返回移除重复素材。') : '') +
+      (issues ? note(issues+' 条时间需调整。请修改标记项或重新排期，平台定时需提前 1 小时至 7 天。'):'');
+    get('filters').innerHTML = `<div class="qs-row qs-tools">${search('搜索文章、账号或编号')}${timed?panel.review(tasks):''}${check('only',timed?'只看异常':'只看重复',only)}</div>`;
+    const visible=tasks.filter(t => (!only || t.duplicate || t.issue) && matches(t.mediaId, t.title, t.profileName, t.profileId));
+    let previous='';
+    paginate(timed ? panel.filter(visible) : visible, t => {
+      const r=timed ? panel.reviewRow(t,previous) : {};
+      previous=r.d;
+      return `${r.heading||''}<div class="qs-entry">${r.tick||''}<div class="qs-item">${timed?'':badge('article')}<div class="qs-copy"><span class="qs-name">${esc(t.title)}</span>
         ${sub(t.size + ' 字' + structure(t.headingCount) + ' · ' + (t.cover ? '单图' : '无图') + ' · 百家号 → ' + t.profileName + ' · ' + t.profileId.slice(0,8))}</div></div>
-        ${t.duplicate ? status('已有任务','qs-problem') : ''}<div class="qs-actions">${link('inspect','看全文',t.mediaId)}
-        ${spread === 'round' && targets.size > 1 ? link('assign','改账号',t.mediaId) : ''}</div></div>`,
+        ${t.issue ? status(t.issue,'qs-problem') : t.duplicate ? status('已有任务','qs-problem') : ''}<div class="qs-actions">${r.actions||''}${link('inspect','看全文',t.mediaId)}
+        ${spread === 'round' && targets.size > 1 ? link('assign','改账号',t.mediaId) : ''}</div></div>`;},
       empty('没有匹配的任务', '', link('reset','清空筛选')));
-    footer('共 ' + count(total) + ' 条任务 · ' + used + ' 个账号' + sub('确认后立即按整批执行，包含其他页和筛选外的任务。'),
-      btn('back','上一步') + primary('confirm',icon('send') + '确认并自动发布 ' + total + ' 条',!!duplicates));
+    if (timed) get('list').insertAdjacentHTML('afterbegin',panel.selection());
+    footer('共 ' + count(total) + ' 条任务 · ' + used + ' 个账号' + sub(timed?'勾选只用于调时。确认后立即向百家号设置整批定时。':'确认后立即按整批执行，包含其他页和筛选外的任务。'),
+      btn('back','上一步') + primary('confirm',icon('send') + (timed?'确认平台定时 ':'确认并自动发布 ') + total + ' 条',!!duplicates||!!issues));
   }
 
   const jobNames = { queued:'等待中', preparing:'准备中', submitting:'提交中', submitted:'已提交', verify:'待核实', blocked:'待处理', cancelled:'已取消' };
+  const scheduledNames = { ...jobNames, queued:'待提交', preparing:'定时设置中', submitting:'定时提交中', scheduled:'已定时',
+    published:'已发布', blocked:'定时失败' };
+  function jobStatus(x) {
+    const name = x.needsCover ? '缺封面' : (x.scheduledAt ? scheduledNames : jobNames)[x.state];
+    return status(name, ['blocked','verify'].includes(x.state) ? 'qs-problem' :
+      ['submitted','scheduled','published'].includes(x.state) ? '' : 'qs-muted');
+  }
+  const timeActions = x => x.scheduledAt && (x.state==='blocked' || x.state==='queued' && x.paused) ? link('retime','改时间',x.id) :
+    x.state==='scheduled' ? link('sync-result','核对结果',x.id) : '';
+  function listCalendar(data) {
+    jobRows=byId(data);
+    page=Math.min(page,Math.max(0,Math.ceil(data.length/pageSize)-1));
+    get('cal-list').innerHTML=(data.slice(page*pageSize,(page+1)*pageSize).map(x=>
+      `<div class="qs-entry"><div class="sc-clock">${timing.format(x.scheduledAt).slice(5).replace('T',' ')}</div>
+        <div class="qs-copy"><span class="qs-name">${esc(x.title)}</span>${sub(x.profileName+' · '+x.profileId.slice(0,8))}</div>
+        ${jobStatus(x)}<div class="qs-actions">${timeActions(x)}${link('open','查看账号',x.profileId)}${link('batch-detail','查看批次',x.batch)}</div></div>`
+    ).join('') || empty('这段时间暂无排期','已确认的定时任务会显示在这里。')) + paging(data.length);
+  }
   function historyRow(x) {
     const issue = ['blocked','verify'].includes(x.state);
     const account = x.profileName + ' · ' + x.profileId.slice(0,8) + (issue ? x.hasCover ? ' · 已配封面' : ' · 未配封面' : '');
     const next = x.needsCover ? link('repair','补封面',x.id) : link('retry','重试',x.id);
     const reason = x.needsCover ? '此账号需要封面，补图后可继续原任务。' : x.note;
-    const tools = issue ? link('collect','采集页面',x.profileId) + link('open','查看账号',x.profileId) + (x.state === 'blocked' ?
-      next + link('skip','取消此条',x.id) : link('resolve','核实结果',x.id)) : '';
+    const tools = timeActions(x)+(issue ? link('collect','采集页面',x.profileId) + link('open','查看账号',x.profileId) + (x.state === 'blocked' ?
+      next + link('skip','取消此条',x.id) : link('resolve','核实结果',x.id)) : x.scheduledAt ? link('open','查看账号',x.profileId) : '');
+    const when = x.scheduledAt ? '平台定时 '+timing.format(x.scheduledAt).replace('T',' ')+' 北京时间' : '';
     return `<div class="qs-entry"><div class="qs-copy"><span class="qs-name">${esc(x.title)}</span>
-      ${sub([account, x.receipt, reason].filter(Boolean).join(' · '))}${issue && x.hasReport ? link('report','查看诊断报告',x.id) : ''}</div>
-      ${status(x.needsCover ? '缺封面' : jobNames[x.state], issue ? 'qs-problem' : x.state === 'submitted' ? '' : 'qs-muted')}
+      ${sub([when,account, x.receipt, reason].filter(Boolean).join(' · '))}${issue && x.hasReport ? link('report','查看诊断报告',x.id) : ''}</div>
+      ${jobStatus(x)}
       ${tools ? '<div class="qs-actions">' + tools + '</div>' : ''}</div>`;
   }
   async function history() {
@@ -287,15 +328,17 @@ window.createStudioController = ({ api, notify, action }) => {
     const result = await request('jobs', { batch, page, search: query, problems: only });
     if (token !== historyToken) return;
     page = result.page;
+    jobRows=byId(result.rows);
     const { sent, total, cancelled, blocked, uncertain, paused, running } = current;
     const left = total - sent - cancelled;
     const issues = blocked + uncertain;
-    const phase = !left ? (cancelled ? '已结束' : '全部已提交') : paused ? '已暂停' : running ? '执行中' : issues ? '待处理' : '排队中';
+    const phase = !left ? (cancelled ? '已结束' : current.timed ? '平台已接收' : '全部已提交') : paused ? '已暂停' : running ? '执行中' : issues ? '待处理' : '排队中';
     const picker = `<select id="qs-batches" aria-label="选择发布批次">${batches.map(b => option(b.id,
-      date(b.created) + ' · ' + b.id.slice(0,6) + ' · ' + b.sent + '/' + b.total + ' 已提交' + (b.uncertain + b.blocked ? ' · 有异常' : ''), batch)).join('')}</select>`;
+      date(b.created) + ' · ' + b.id.slice(0,6) + ' · ' + b.sent + '/' + b.total + (b.timed?' 定时':' 已提交') + (b.uncertain + b.blocked ? ' · 有异常' : ''), batch)).join('')}</select>`;
     get('head').innerHTML = pad(row('<h2>发布记录</h2>' + status(phase, issues ? 'qs-problem' : '')) + picker) +
       `<div class="qs-rule"><div class="qs-summary"><span>已提交 ${count(sent)} / ${total} 条</span><small>待处理 ${blocked} · 待核实 ${uncertain} · 已取消 ${cancelled}</small></div>
       <progress aria-label="已结束任务" max="${total}" value="${sent+cancelled}"></progress>
+      ${current.timed ? sub('已定时 '+current.scheduled+' · 已发布 '+current.published+' · '+(left&&!paused?'暂停批次后可调整排队时间。':'')+'平台接收后独立执行，改期或撤销请前往百家号。'):''}
       ${sub(paused && issues ? '批次已暂停。处理异常后点「继续执行」恢复队列。待核实任务须先检查平台记录。' :
         issues ? '异常账号的后续任务已暂停，其他账号可继续。请先核实平台记录，再处理待核实任务。' :
         !left ? '已提交表示平台接收了稿件，审核及公开状态请以百家号为准。' :
@@ -315,6 +358,7 @@ window.createStudioController = ({ api, notify, action }) => {
     historyTimer = setTimeout(() => {
       if (!active) return;
       if (mode === 'history') history().catch(errorMessage);
+      else if (mode === 'calendar') draw();
       else request('batches').then(({batches}) => updateCount(batches)).catch(errorMessage);
     },100);
   });
@@ -532,6 +576,8 @@ window.createStudioController = ({ api, notify, action }) => {
     const report = await request('report',Number(id));
     const steps = { navigation:'进入页面', prepare:'准备稿件', submit:'等待平台回执' };
     const stages = {
+      'find-schedule':'未找到平台定时入口','open-schedule':'打开平台定时弹窗','set-schedule':'选择定时日期和时间',
+      'verify-schedule':'核对平台时间','confirm-schedule':'提交定时任务','schedule-receipt':'等待平台定时回执',
       'existing-draft':'已有稿件保护，未提交', 'cover-required':'此页面要求封面，未提交',
       'check-headings':'正文或标题层级与核对稿不一致', 'fill-title':'填写标题', 'fill-body':'填写正文', 'check-cover':'核对封面模式',
       'open-cover':'打开封面弹窗','upload-cover':'等待封面上传','check-cover-preview':'等待裁剪预览',
@@ -552,7 +598,8 @@ window.createStudioController = ({ api, notify, action }) => {
   async function changeJob(action, id, targetBatch = batch) {
     await request('control', { action, batch: targetBatch, id: Number(id) });
     if (dialog.open) dialog.close();
-    await history();
+    if (mode==='calendar') draw();
+    else await history();
   }
   async function repairCover(id) {
     const plan = await request('coverPlan',{batch,id:Number(id)});
@@ -574,7 +621,36 @@ window.createStudioController = ({ api, notify, action }) => {
     await history();
   }
   async function click(key, id) {
+    if (key.startsWith('cal-')) { panel.calendarAction(key,id); page=0; draw(); return; }
+    if (key.startsWith('sc-')) {
+      if (step===3) return panel.ruleAction(key,id);
+      if (step===4 && key!=='sc-replan') return panel.reviewAction(key,id,makePreview,draw);
+      if (step===4) { await panel.refresh(); show('send',3); }
+      return;
+    }
     switch (key) {
+      case 'batch-detail': batch=id; show('history'); break;
+      case 'retime': {
+        const t=jobRows.get(Number(id));
+        if (!t) throw new Error('请刷新任务。');
+        openModal('修改平台定时时间','<div class="qs-full"><strong>'+esc(t.title)+'</strong>'+sub(t.profileName+' · 北京时间')+'</div>'+
+          `<label class="qs-field qs-full">新时间<input id="qs-retime" type="datetime-local" value="${timing.format(t.scheduledAt)}"></label>`+
+          '<div class="qs-full">'+sub('仅修改尚未提交的时间。失败任务需要单独重试。')+'</div>',
+          btn('dismiss','取消')+primary('save-retime','保存时间'),{...t,batch:t.batch||batch});
+        break;
+      }
+      case 'save-retime':
+        await request('control',{action:'retime',id:modal.id,batch:modal.batch,expected:modal.scheduledAt,time:get('retime').value});
+        dialog.close(); draw(); break;
+      case 'sync-result': {
+        const t=jobRows.get(Number(id));
+        openModal('核对定时结果','<div class="qs-full"><strong>'+esc(t.title)+'</strong>'+
+          sub(t.profileName+' · '+timing.format(t.scheduledAt).replace('T',' '))+
+          sub('请先核对百家号作品记录。这里只更新栖页记录，不会向平台发送取消或发布请求。')+'</div>',
+          btn('dismiss','返回')+btn('withdrawn','已核实平台已取消')+primary('published','已核实作品已发布'),{id:t.id,batch:t.batch||batch});
+        break;
+      }
+      case 'published': case 'withdrawn': return changeJob(key,modal.id,modal.batch);
       case 'collector':
         await refresh();
         openModal('百家号页面采集器',
@@ -666,6 +742,7 @@ window.createStudioController = ({ api, notify, action }) => {
       case 'environments': return action('showOverview','environment');
       case 'accounts': await refresh(); if (picks.article.size) show('send',1); break;
       case 'information': show('send',2); break;
+      case 'timeline': await panel.refresh(); show('send',3); break;
       case 'back': show('send',step - 1); break;
       case 'review': return makePreview();
       case 'inspect': {
@@ -691,7 +768,7 @@ window.createStudioController = ({ api, notify, action }) => {
         break;
       }
       case 'confirm':
-        if (step !== 3 || mode !== 'send' || !preview || preview.tasks.some(t => t.duplicate)) break;
+        if (step !== 4 || mode !== 'send' || !preview || preview.tasks.some(t => t.duplicate || t.issue)) break;
         batch = await request('confirm', preview.id);
         picks.article.clear(); resetBatch();
         get('filters').innerHTML = get('head').innerHTML = get('foot').innerHTML = '';
@@ -705,7 +782,7 @@ window.createStudioController = ({ api, notify, action }) => {
         break;
       case 'resolve':
         decide('核实百家号提交结果','请先查看该账号的作品记录。仅在明确没有提交时，才能取消这条任务并重新分配。',
-          btn('discard','已核实未提交，取消此条') + primary('acknowledge','已核实已提交'), id);
+          btn('discard','已核实未提交，取消此条') + primary('acknowledge',jobRows.get(Number(id))?.scheduledAt?'已核实平台定时及时间':'已核实已提交'), id);
         break;
       case 'stop-batch': case 'discard': case 'acknowledge':
         return changeJob(key === 'stop-batch' ? 'cancel' : key, modal.id, modal.batch);
@@ -733,13 +810,20 @@ window.createStudioController = ({ api, notify, action }) => {
   });
   root.addEventListener('input', event => {
     const target = event.target;
+    if (target.dataset.rule && !dialog.open) return panel.readField(target);
     if (target.id === 'qs-collector-search') return collectorAccounts();
     if (target.id === 'qs-find') return options(target.value);
     if (target.id !== 'qs-query' || busy) return;
     query = target.value;
+    const cursor = target.selectionStart;
     page = 0;
     if (mode === 'history') return void history().catch(errorMessage);
-    const cursor = target.selectionStart;
+    if (mode === 'calendar') {
+      const token=++historyToken;
+      return void panel.calendar(()=>historyToken===token,query).then(()=>{
+        if (historyToken===token) { get('query').focus({preventScroll:true}); get('query').setSelectionRange(cursor,cursor); }
+      }).catch(errorMessage);
+    }
     draw();
     get('query').focus({preventScroll:true});
     get('query').setSelectionRange(cursor, cursor);
@@ -747,6 +831,12 @@ window.createStudioController = ({ api, notify, action }) => {
   root.addEventListener('change', event => {
     const field = event.target;
     guarded(async () => {
+      if (mode==='calendar' && field.id==='sc-cal-account') { panel.calendarAction('cal-account',field.value); page=0; draw(); return; }
+      if (mode==='send' && step===3 && !dialog.open && panel.change(field)) return;
+      if (mode==='send' && step===4) {
+        const event=panel.reviewChange(field);
+        if (event) { if (event==='filter') page=0; draw(); return; }
+      }
       if (field.dataset.pick) setPicked(field.dataset.pick, field.checked);
       else switch (field.id) {
         case 'qs-only': only = field.checked; page = 0; break;
@@ -769,7 +859,7 @@ window.createStudioController = ({ api, notify, action }) => {
           }
           const previous = fallbackCover;
           fallbackCover = id;
-          if (mode === 'send' && step === 3) {
+          if (mode === 'send' && step === 4) {
             try { return await makePreview(true); }
             catch (error) { fallbackCover = previous; throw error; }
           }
@@ -799,7 +889,7 @@ window.createStudioController = ({ api, notify, action }) => {
       guarded(async () => {
         await refresh();
         if (mode === 'send' && step >= 2 && !targets.size) show('send',1);
-        else if (mode === 'send' && step === 3) {
+        else if (mode === 'send' && step === 4) {
           // Returning from an environment must not silently change a reviewed assignment.
           preview = null;
           show('send',2);

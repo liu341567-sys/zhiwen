@@ -98,7 +98,8 @@ function mountRecorder(inspector, version, nativeWindow) {
     const action = el.matches('button,a,[role=button],[role=tab],label,[role=radio],.cheetah-tabs-tab,.cheetah-upload-select,[data-testid=publish-btn]') ? inspector.label(el) : '';
     let role = 'button';
     if (frame && inspector.trustedFrame(frame)) role = 'body';
-    else if (el.matches('[data-testid=publish-btn]') || /^(确认|立即|定时|确认立即)?发布$/.test(action)) role = 'publish';
+    else if (el.matches('[data-testid=publish-btn],[data-testid=schedule-btn]') ||
+      /^(?:(确认|立即|定时|确认立即)?发布|定时发文)$/.test(action)) role = 'publish';
     else if (el.matches('button.cheetah-btn-primary') && inspector.coverConfirmation(el) &&
       el.closest('.cheetah-modal,[role=dialog]')?.querySelector('.cheetah-upload-select,.choose-cover-local-upload')) role = 'cover-confirm';
     else if (/^(确认|确定|完成)$/.test(action)) role = 'confirm';

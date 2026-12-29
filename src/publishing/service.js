@@ -1,6 +1,7 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
+const timing = require('./schedule');
 
 // Confirmation consumes a main-process preview. Neither a renderer-provided
 // URL nor an editable job list is accepted by the delivery worker.
@@ -13,10 +14,10 @@ class Publisher {
     const plan = this.store.plan(input, this.profiles(), true);
     const id = randomUUID();
     this.ticket = { id, input, ...plan };
-    return { id, tasks: plan.tasks.map(({ mediaId, profileId, profileName, duplicate }) => {
+    return { id, tasks: plan.tasks.map(({ mediaId, profileId, profileName, duplicate, scheduledAt, issue, timeKey, locked }) => {
       const draft = plan.drafts.get(mediaId);
       return { mediaId, profileId, profileName, duplicate, title: draft.title, cover: !!draft.cover,
-        size: draft.body.length, headingCount:draft.headings.length };
+        size: draft.body.length, headingCount:draft.headings.length, scheduledAt, issue, timeKey, locked };
     }) };
   }
 
@@ -63,11 +64,14 @@ class Publisher {
       this.store.transition(task.id, 'queued', 'preparing');
       this.changed();
       try {
+        const timed = task.scheduledAt !== null;
+        if (timed) timing.validate(task.scheduledAt);
         const receipt = await this.deliver(task, {
           cover: task.cover ? this.store.getCover(task.cover) : null,
           signal: job.controller.signal,
           beforeSubmit: () => {
             job.controller.signal.throwIfAborted();
+            if (timed) timing.validate(task.scheduledAt);
             // Durable marker must land BEFORE the first irreversible click.
             this.store.transition(task.id, 'preparing', 'submitting');
             job.crossed = true;
@@ -75,7 +79,10 @@ class Publisher {
           }
         });
         if (!job.crossed || !receipt) throw new Error('没有收到发布回执。');
-        this.store.transition(task.id, 'submitting', 'submitted', '平台已接收，请以平台审核结果为准', receipt);
+        if (timed) {
+          if (receipt.scheduledAt !== task.scheduledAt || !receipt.message) throw new Error('未收到与目标时间匹配的定时回执。');
+          this.store.transition(task.id, 'submitting', 'scheduled', '平台已接收定时任务', receipt.message);
+        } else this.store.transition(task.id, 'submitting', 'submitted', '平台已接收，请以平台审核结果为准', receipt);
       } catch (err) {
         if (err.diagnostic && !job.controller.signal.aborted) {
           try { this.store.saveReport(task.id,err.diagnostic); }

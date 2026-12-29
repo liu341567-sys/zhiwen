@@ -3,6 +3,7 @@
 const { DatabaseSync } = require('node:sqlite');
 const { randomUUID } = require('node:crypto');
 const { text, content, makePlan, digest } = require('./plan');
+const timing = require('./schedule');
 
 const active = "('queued','preparing','submitting','blocked','verify')";
 // Include diagnostics saved by 0.3.41. Never infer retry eligibility from translated messages.
@@ -59,6 +60,12 @@ class Studio {
       CREATE INDEX IF NOT EXISTS account_jobs ON jobs(profileId,state);
       CREATE INDEX IF NOT EXISTS waiting_jobs ON jobs(state,id);
     `);
+    const columns = this.db.prepare('PRAGMA table_info(jobs)').all().map(c=>c.name);
+    this.transaction(()=>{
+      if (!columns.includes('scheduledAt')) this.db.exec('ALTER TABLE jobs ADD COLUMN scheduledAt INTEGER');
+      if (!columns.includes('scheduleCap')) this.db.exec('ALTER TABLE jobs ADD COLUMN scheduleCap INTEGER NOT NULL DEFAULT 0');
+      this.db.exec('CREATE INDEX IF NOT EXISTS calendar_times ON jobs(scheduledAt,profileId) WHERE scheduledAt IS NOT NULL');
+    });
     // A restart never implicitly authorizes a second click, or catch-up work.
     this.db.exec(`UPDATE batches SET paused=1 WHERE id IN (SELECT batch FROM jobs WHERE state IN ${active});
       UPDATE jobs SET state='queued',note='上次执行中断，等待继续' WHERE state='preparing';
@@ -143,7 +150,25 @@ class Studio {
         throw new Error('《' + plan.drafts.get(task.mediaId).title + '》在「' + task.profileName + '」已有同内容的任务，请查看发布记录并调整分配。');
       }
     }
+    if (input.schedule !== undefined) {
+      timing.assign(plan.tasks,input.schedule,plan.mode,this.reservations());
+      const issue = plan.tasks.find(t=>t.issue);
+      if (!preview && issue) throw new Error(issue.issue + '，请重新核对排期。');
+    }
     return plan;
+  }
+  reservations() {
+    const today = timing.parse(timing.date(Date.now())+'T00:00');
+    return this.db.prepare(`SELECT id,profileId,scheduledAt,scheduleCap FROM jobs
+      WHERE scheduledAt>=? AND state<>'cancelled'`).all(today);
+  }
+  calendar({start,end}) {
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end<=start || end-start>43*timing.day) {
+      throw new Error('日历范围无效。');
+    }
+    return this.db.prepare(`SELECT j.id,j.batch,j.state,j.profileId,j.profileName,j.scheduledAt,d.title,b.paused
+      FROM jobs j JOIN drafts d ON d.batch=j.batch AND d.mediaId=j.mediaId JOIN batches b ON b.id=j.batch
+      WHERE j.scheduledAt>=? AND j.scheduledAt<? AND j.state<>'cancelled' ORDER BY j.scheduledAt,j.id`).all(start,end);
   }
   submitted(id) { return !!this.db.prepare('SELECT 1 FROM batches WHERE id=?').get(id); }
   enqueue(id, plan) {
@@ -153,12 +178,16 @@ class Studio {
       this.db.prepare('INSERT INTO batches(id,created) VALUES(?,?)').run(id, time);
       const addDraft = this.db.prepare('INSERT INTO drafts VALUES(?,?,?,?,?)');
       const addHeadings = this.db.prepare('INSERT INTO draft_headings VALUES(?,?,?)');
-      const addJob = this.db.prepare('INSERT INTO jobs(batch,mediaId,profileId,profileName,fingerprint,updated) VALUES(?,?,?,?,?,?)');
+      const addJob = this.db.prepare('INSERT INTO jobs(batch,mediaId,profileId,profileName,fingerprint,updated,scheduledAt,scheduleCap) VALUES(?,?,?,?,?,?,?,?)');
       for (const d of plan.drafts.values()) {
         addDraft.run(id, d.id, d.title, d.body, d.cover);
         if (d.headings.length) addHeadings.run(id,d.id,JSON.stringify(d.headings));
       }
-      for (const t of plan.tasks) addJob.run(id,t.mediaId,t.profileId,t.profileName,t.fingerprint,time);
+      const ordered = plan.tasks[0]?.scheduledAt ? [...plan.tasks].sort((a,b)=>a.scheduledAt-b.scheduledAt) : plan.tasks;
+      for (const t of ordered) {
+        if (t.scheduledAt !== undefined) timing.validate(t.scheduledAt,time);
+        addJob.run(id,t.mediaId,t.profileId,t.profileName,t.fingerprint,time,t.scheduledAt ?? null,t.scheduleCap ?? 0);
+      }
       return id;
     });
   }
@@ -189,7 +218,8 @@ class Studio {
   }
   batches() {
     return this.db.prepare(`SELECT b.id,b.created,b.paused,count(*) AS total,
-      sum(j.state='submitted') AS sent,sum(j.state='cancelled') AS cancelled,
+      sum(j.state IN ('submitted','scheduled','published')) AS sent,sum(j.state='cancelled') AS cancelled,
+      count(j.scheduledAt) AS timed,sum(j.state='scheduled') AS scheduled,sum(j.state='published') AS published,
       sum(j.state='verify') AS uncertain,sum(j.state='blocked') AS blocked,
       sum(j.state IN ('preparing','submitting')) AS running
       FROM batches b JOIN jobs j ON j.batch=b.id GROUP BY b.id ORDER BY b.created DESC,b.rowid DESC`).all();
@@ -201,7 +231,8 @@ class Studio {
       ${problems ? "AND j.state IN ('verify','blocked')" : ''}`;
     const total=this.db.prepare('SELECT count(*) AS n '+where).get(batch,needle).n;
     const index=Math.min(Math.max(0,Math.floor(page)||0),Math.max(0,Math.ceil(total/15)-1));
-    const rows=this.db.prepare(`SELECT j.id,j.state,j.profileId,j.profileName,j.note,j.receipt,d.title,
+    const rows=this.db.prepare(`SELECT j.id,j.state,j.profileId,j.profileName,j.note,j.receipt,j.scheduledAt,d.title,
+      (SELECT paused FROM batches WHERE id=j.batch) AS paused,
       COALESCE(c.cover,d.cover)<>'' AS hasCover,j.updated,r.job IS NOT NULL AS hasReport,${needsCover} AS needsCover `+where+
       ' ORDER BY j.id LIMIT 15 OFFSET ?').all(batch,needle,15*index);
     return { rows, page:index, total };
@@ -246,10 +277,35 @@ class Studio {
       this.db.prepare("UPDATE jobs SET state='cancelled',note='已取消未提交任务',updated=? WHERE batch=? AND state IN ('queued','blocked','preparing')")
         .run(Date.now(),batch);
     } else {
-      if (!this.db.prepare('SELECT 1 FROM jobs WHERE batch=? AND id=?').get(batch,id)) throw new Error('任务不存在。');
+      const job = this.db.prepare('SELECT * FROM jobs WHERE batch=? AND id=?').get(batch,id);
+      if (!job) throw new Error('任务不存在。');
+      if (action==='retime') {
+        if (job.scheduledAt === null || !['blocked','queued'].includes(job.state) || job.scheduledAt !== input.expected) {
+          throw new Error('仅可调整未提交的定时任务，请刷新后重试。');
+        }
+        if (job.state==='queued' && !this.db.prepare('SELECT paused FROM batches WHERE id=?').get(batch).paused) {
+          throw new Error('请先在发布记录暂停该批次，再修改排队中的任务。');
+        }
+        const scheduledAt = timing.parse(input.time);
+        const [t] = timing.check([{...job,scheduledAt}],this.reservations().filter(r=>r.id!==id),job.scheduleCap,Date.now());
+        if (t.issue) throw new Error(t.issue);
+        this.db.prepare('UPDATE jobs SET scheduledAt=?,updated=? WHERE id=?').run(scheduledAt,Date.now(),id);
+        return;
+      }
+      if (action==='published' && job.scheduledAt !== null) {
+        this.transition(id,'scheduled','published','用户已在百家号核实作品已发布',job.receipt);
+        return;
+      }
+      if (action==='withdrawn' && job.scheduledAt !== null) {
+        this.transition(id,'scheduled','cancelled','用户已在百家号核实定时已取消',job.receipt);
+        return;
+      }
       if (action==='skip') this.transition(id,'blocked','cancelled','已取消未提交任务');
-      else if (action==='retry') this.transition(id,'blocked','queued');
-      else if (action==='acknowledge') this.transition(id,'verify','submitted','用户已核实平台记录');
+      else if (action==='retry') {
+        if (job.scheduledAt !== null) timing.validate(job.scheduledAt);
+        this.transition(id,'blocked','queued');
+      }
+      else if (action==='acknowledge') this.transition(id,'verify',job.scheduledAt === null ? 'submitted' : 'scheduled','用户已核实平台记录');
       else if (action==='discard') this.transition(id,'verify','cancelled','用户已核实未提交，已取消');
       else throw new Error('未知操作。');
     }

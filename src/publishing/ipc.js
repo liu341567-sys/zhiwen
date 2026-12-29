@@ -73,6 +73,8 @@ function createStudio({ directory, profiles, sessionFor, changed, parent }) {
     confirm: id => publisher.confirm(id),
     batches: () => ({ batches: store.batches(), fault: publisher.fault }),
     jobs: query => store.jobs(query),
+    calendar: query => store.calendar(query),
+    reservations: () => store.reservations(),
     coverPlan: input => store.coverPlan(input),
     control: input => publisher.control(input)
   };

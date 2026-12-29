@@ -35,6 +35,9 @@ function createInspector(finder) {
   const uniqueOuter = nodes => nodes.filter(node => !nodes.some(other => other !== node && other.contains(node)));
   const publishButtons = () => find('.editor-component-operator button,button[data-testid=publish-btn],button.cheetah-btn-primary')
     .filter(el => !el.closest(excluded) && /^(立即)?发布$/.test(label(el)));
+  const scheduleButtons = () => uniqueOuter(find('button,[role=button],.editor-component-operator :is(a,span,div),[data-testid=schedule-btn]')
+    .filter(el=>!el.closest(excluded + ',[contenteditable=true]') && /^定时(发布|发文)$/.test(label(el)) &&
+      (el.matches('button,[role=button],[data-testid=schedule-btn]') || !el.querySelector('button,[role=button],span,a,div'))));
   const coverModes = () => find('label.cheetah-radio-wrapper,#bjhNewsCover [role=radio]')
     .filter(el => /^(单图|三图|无图|无封面)$/.test(label(el)));
   const coverConfirmation = el => {
@@ -120,15 +123,15 @@ function createInspector(finder) {
     'article-title article-editor client_components_titleInput client_pages_edit_components_titleInput ' +
     'ProseMirror public-DraftEditor-content FeEditorApp editor-component-operator cheetah-btn cheetah-btn-primary ' +
     'cheetah-radio-wrapper cheetah-modal cheetah-modal-footer cheetah-tabs-tab cheetah-upload-select coverUploaderView ' +
-    'choose-cover-local-upload').split(' '));
+    'choose-cover-local-upload cheetah-select cheetah-picker cheetah-select-selection-item').split(' '));
   const attrs = {
-    'data-testid': ['news-title-input','news-content-editor','news-editor','publish-btn'],
+    'data-testid': ['news-title-input','news-content-editor','news-editor','publish-btn','schedule-btn'],
     'data-lexical-editor': ['true'], contenteditable: ['true','plaintext-only'],
     role: ['textbox','button','tab','tabpanel','dialog','radio','checkbox','combobox'],
-    type: ['text','file','button','submit','radio','checkbox']
+    type: ['text','file','button','submit','radio','checkbox','date','time','datetime-local']
   };
   const safeTag = name => /^(html|head|body|main|section|article|div|span|button|input|textarea|select|form|iframe|label|p|a|header|footer|aside|nav|ul|li|i|b|strong|small|img|figure|h[1-6])$/.test(name);
-  const allowId = name => /^(bjhNewsCover|ueditor_\d{1,2}|edui\d{1,3}_iframe)$/.test(name);
+  const allowId = name => /^(bjhNewsCover|ueditor_\d{1,2}|edui\d{1,3}_iframe|select-(date|hour|minute))$/.test(name);
   function selector(el) {
     // Finder's positional fallback can include ancestor tags. Disallow custom
     // element names along the entire path, including shadow hosts.
@@ -160,6 +163,9 @@ function createInspector(finder) {
     if (match) return { match, message: reasons[match] };
     const {titles, bodies, reason} = locate();
     const actionButtons = publishButtons();
+    const timers = scheduleButtons();
+    const timeControls = dialogs().filter(m=>/定时(发布|发文)/.test(label(m)))
+      .flatMap(m=>find('input,select,.cheetah-select,button',m).filter(n=>!n.closest(sensitive)));
     const modes = coverModes();
     const candidates = [...titles,...bodies,...actionButtons,...modes];
     const unknown = find(titleField).filter(el => !el.closest(excluded) && !candidates.includes(el));
@@ -169,6 +175,7 @@ function createInspector(finder) {
       match: reason, message: reasons[reason], readyState: document.readyState,
       viewport: [innerWidth,innerHeight], visibility: document.visibilityState, dialogCount: dialogs().length,
       titleCount: titles.length, bodyCount: bodies.length, publishCount: actionButtons.length,
+      scheduleCount:timers.length, scheduleControls:describeSet(timeControls,'schedule-field'),
       fields: { title:titles.length === 1 ? fieldState(titles[0]) : null,
         body:bodies.length === 1 ? fieldState(bodies[0]) : null },
       coverPanel: !!document.querySelector('#bjhNewsCover'), coverModes: modes.map(label).slice(0,6),
@@ -177,10 +184,10 @@ function createInspector(finder) {
       frames: frameList.slice(0,8).map(f => ({ selector:selector(f), recognized:trustedFrame(f),
         accessible: !!f.contentDocument, bodyEditable: !!f.contentDocument?.body?.isContentEditable })),
       controls: [...describeSet(titles,'title'), ...describeSet(bodies,'body'), ...describeSet(actionButtons,'publish'),
-        ...describeSet(modes,'cover-mode'), ...describeSet(unknown,'unmatched')]
+        ...describeSet(timers,'schedule'), ...describeSet(modes,'cover-mode'), ...describeSet(unknown,'unmatched')]
     };
   }
   return { locate, reasons, snapshot, inEditor, accessible, needsLogin, visible, enabled, label, find, dialogs, frames,
-    publishButtons, coverModes, coverConfirmation, fieldState, emptyField, promptLike, describe, sensitive, titleZone, isTitle, trustedFrame };
+    publishButtons, scheduleButtons, coverModes, coverConfirmation, fieldState, emptyField, promptLike, describe, sensitive, titleZone, isTitle, trustedFrame };
 }
 module.exports = { createInspector };
