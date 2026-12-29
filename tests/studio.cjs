@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { _electron } = require('playwright-core');
 const { partitionFor, ProfileStore } = require('../src/profile-store');
+const { partition } = require('../src/publishing/editor-session');
 const { EDITOR_URL } = require('../src/publishing/plan');
 const { wordFile } = require('./word-fixture.cjs');
 
@@ -124,14 +125,24 @@ async function run() {
   let page;
   const errors = [];
   try {
-    await app.evaluate(async ({ session }, { partitions, url, html, modern }) => {
+    await app.evaluate(async ({ session, BrowserWindow }, { partitions, workers, url, html, modern }) => {
       globalThis.posts = [];
       globalThis.entries = [];
       globalThis.scenarios = ['classic','modern'];
       for (const [i, key] of partitions.entries()) {
         const own = session.fromPartition(key);
         await own.cookies.set({ url, name:'fixture', value:'account' + i });
-        own.protocol.handle('https', async request => {
+        const worker = session.fromPartition(workers[i],{cache:false});
+        if (worker===own || worker.isPersistent()) throw new Error('worker storage not isolated');
+        own.protocol.handle('https',()=>new Response('<title>账号</title>'));
+        if(i===0) {
+          // An open account with an unsaved local draft must be unaffected.
+          const win=new BrowserWindow({show:false,webPreferences:{session:own,sandbox:true}});
+          await win.loadURL(url);
+          await win.webContents.executeJavaScript("localStorage.lastArticle='keep'; sessionStorage.lastArticle='keep'; true");
+          globalThis.accountWindow=win;
+        }
+        worker.protocol.handle('https', async request => {
           if (request.method === 'POST') {
             const entry = { i, url:request.url, ...JSON.parse(await request.text() || '{}') };
             globalThis.posts.push(entry);
@@ -147,6 +158,14 @@ async function run() {
             const h=body.querySelector('h1');
             if (h) { const p=body.ownerDocument.createElement('p'); p.textContent=h.textContent; h.replaceWith(p); }
           }); body.addEventListener('focus'`);
+          // Simulate the platform restoring the previous local cover on
+          // every load. No local state should survive, even on the second entry.
+          content += `<script>
+            if (localStorage.lastArticle || sessionStorage.lastArticle || document.cookie.includes('scratch=')) document.body.innerHTML='<textarea>错误恢复</textarea>';
+            localStorage.lastArticle=sessionStorage.lastArticle='draft';
+            addEventListener('pagehide',()=>{document.cookie='scratch=x; path=/';});
+          </script>`;
+          if (scenario === 'old-cover') content=content.replace('上传封面</div>', '上传封面<img width="60" height="60" src="data:image/gif;base64,R0lGODlhAQABAIAAAAUEBA=="></div>');
           if (scenario === 'draft') {
             content = content.replace('</textarea>', '他人草稿</textarea>').replace('<script>', '<script>document.addEventListener("input",wrong);');
           }
@@ -167,7 +186,7 @@ async function run() {
           return new Response(content,{ headers:{ 'Content-Type': 'text/html;charset=UTF-8' } });
         });
       }
-    }, { partitions:[...accounts, profiles.getState().profiles[2]].map(p => partitionFor(p.id)), url:EDITOR_URL, html:fixture, modern });
+    }, { workers:profiles.getState().profiles.map(p=>partition(p.id)), partitions:[...accounts, profiles.getState().profiles[2]].map(p => partitionFor(p.id)), url:EDITOR_URL, html:fixture, modern });
     for (let n=0; n<200 && !page; n++) {
       page = app.windows().find(p => p.url().endsWith('/renderer/index.html'));
       if (!page) await new Promise(resolve => setTimeout(resolve,50));
@@ -238,6 +257,13 @@ async function run() {
     await go('home');
     await waitForCounts(3,0,0);
     const actual = await posts();
+    const preserved=await app.evaluate(async()=>{
+      const win=globalThis.accountWindow;
+      const state=await win.webContents.executeJavaScript('[localStorage.lastArticle,sessionStorage.lastArticle,document.cookie]');
+      win.destroy();
+      return state;
+    });
+    assert.deepEqual(preserved,['keep','keep','fixture=account0']);
     assert.deepEqual(actual.map(p => p.i),[0,1,0]);
     assert.deepEqual(actual.map(p => p.title),['第一篇测试','第二篇页面反馈','第三篇测试']);
     for (const entry of actual) {
@@ -276,7 +302,7 @@ async function run() {
     assert.equal(draftReport.draft.body,'empty');
     assert.equal((await studio('report',jobs[1].id)).page.match,'login');
     assert.doesNotMatch(JSON.stringify(draftReport),/其他文章|他人草稿|账号甲|发布成功|fixture=|profileId|https:/);
-    await page.locator('#qs-batches').selectOption(ticket.id);
+    await page.locator('[data-do="pv-more"][data-id="'+ticket.id+'"]').click();
     await press('report');
     assert.match(await page.locator('#qs-dialog').innerText(),/已有稿件保护/);
     assert.deepEqual(JSON.parse(await page.locator('#qs-report').inputValue()),draftReport);
@@ -350,7 +376,7 @@ async function run() {
     assert.deepEqual(report.actions.map(x=>x.step),['locate-editor']);
     assert.doesNotMatch(JSON.stringify(report),/不应出现在诊断中/);
     await studio('control',{action:'skip',id:failure.id,batch:missing.id});
-    for (const scenario of ['late','media','modern']) {
+    for (const scenario of ['late','media','old-cover','modern']) {
       await app.evaluate((_,scenario)=>{globalThis.scenarios=[scenario];},scenario);
       const [media] = await studio('save',[{title:'检查'+scenario,kind:'article',body:'PRIVATE_REVIEWED_BODY'}]);
       const task = await studio('preview',{articles:[{id:media,revision:1}],accounts:[accounts[0].id],mode:'round'});
@@ -358,9 +384,11 @@ async function run() {
       await waitForCounts(0,1,0);
       const [blocked] = (await studio('jobs',{batch:task.id})).rows;
       const diagnostic = await studio('report',blocked.id);
-      assert.equal(diagnostic.editorAttempt,scenario === 'media' ? 2 : 1);
+      assert.equal(diagnostic.editorAttempt,['media','old-cover'].includes(scenario) ? 2 : 1);
       assert.equal(!!blocked.needsCover,scenario === 'modern');
-      assert.equal(diagnostic.draft.body,{late:'text',media:'media',modern:'placeholder'}[scenario]);
+      assert.equal(diagnostic.isolatedEditor,true);
+      assert.equal(diagnostic.draft.cover,scenario==='old-cover');
+      assert.equal(diagnostic.draft.body,{late:'text',media:'media','old-cover':'empty',modern:'placeholder'}[scenario]);
       assert.equal(diagnostic.actions.at(-1).step,scenario==='modern' ? 'cover-required' : 'existing-draft');
       assert.ok(!diagnostic.actions.some(x=>x.step==='fill-body'));
       assert.equal(diagnostic.suppliedCover,false);
@@ -376,7 +404,7 @@ async function run() {
     await waitForCounts(0,1,0);
     await studio('control',{batch:repair.id,action:'pause'});
     await page.locator('[data-do=mode][data-id=history]').click();
-    await page.locator('#qs-batches').selectOption(repair.id);
+    await page.locator('[data-do="pv-more"][data-id="'+repair.id+'"]').click();
     await press('repair');
     assert.ok(await button('apply-cover').isDisabled());
     assert.ok(!await page.isChecked('#qs-repair-all'));

@@ -56,7 +56,7 @@ window.createSchedulePanel = ui => {
     if (!panel) return;
     let tasks;
     try {
-      tasks = time.assign(base.map(t=>({...t})),current(),spread,reservations);
+      tasks = time.assign(base.map(t=>({...t})),current(),spread,reservations).filter(t=>!t.removed);
       tasks.sort((a,b)=>a.scheduledAt-b.scheduledAt);
     } catch (err) {
       panel.innerHTML = `<div class="sc-error">${esc(err.message)}</div>`;
@@ -70,7 +70,7 @@ window.createSchedulePanel = ui => {
       dates.set(d,(dates.get(d)||0)+1);
     }
     const problems = tasks.filter(t=>t.issue);
-    const info = rule.mode==='now' ? '确认后立即逐篇提交。' :
+    const info = !tasks.length ? '任务已全部移出，可到核对页恢复。' : rule.mode==='now' ? '确认后立即逐篇提交。' :
       '北京时间 · ' + short(tasks[0].scheduledAt)+' 至 '+short(tasks.at(-1).scheduledAt);
     panel.innerHTML = `<div class="sc-metrics"><div><strong>${tasks.length}</strong>条任务</div>
       <div><strong>${count}</strong>个账号</div>${dates.size?'<div><strong>'+dates.size+'</strong>个发布日</div>':''}</div>
@@ -174,15 +174,16 @@ window.createSchedulePanel = ui => {
     render(base,spread);
   }
 
-  function review(tasks) {
+  function review(tasks,removed=[],timed=true) {
     previewRows=tasks;
-    const accounts = new Map(tasks.map(t=>[t.profileId,t.profileName]));
-    const keys=new Set(tasks.map(t=>t.timeKey));
+    const all=[...tasks,...removed];
+    const accounts = new Map(all.map(t=>[t.profileId,t.profileName]));
+    const keys=new Set(tasks.map(t=>t.key));
     for (const k of picked) if (!keys.has(k)) picked.delete(k);
     if (!accounts.has(accountFilter)) accountFilter='';
-    const days=[...new Set(tasks.map(t=>time.date(t.scheduledAt)))].sort();
+    const days=timed?[...new Set(all.map(t=>time.date(t.scheduledAt)))].sort():[];
     if (!days.includes(dayFilter)) dayFilter='';
-    return row(`<select id="sc-review-day" aria-label="按日期筛选">${option('','全部日期',dayFilter)+days.map(d=>option(d,d,dayFilter)).join('')}</select>
+    return row(`${timed?`<select id="sc-review-day" aria-label="按日期筛选">${option('','全部日期',dayFilter)+days.map(d=>option(d,d,dayFilter)).join('')}</select>`:''}
       <select id="sc-review-account" aria-label="按账号筛选">${option('','全部账号',accountFilter)+[...accounts].map(([id,n])=>option(id,n+' · '+id.slice(0,6),accountFilter)).join('')}</select>`);
   }
   function filter(tasks) {
@@ -190,15 +191,23 @@ window.createSchedulePanel = ui => {
       .sort((a,b)=>a.scheduledAt-b.scheduledAt);
     return matches;
   }
-  function selection() {
+  function selection(timed,removed,removedView) {
+    if (removedView) return '';
+    const pickedRepeats=previewRows.some(t=>picked.has(t.key)&&t.repeatToken);
     return `<div class="qs-bulk">${row(link('sc-pick','选中全部 '+matches.length+' 条结果')+
-      (picked.size ? link('sc-unpick','清空选择')+link('sc-shift','批量调整 '+picked.size+' 条') : ''))}
-      ${row('手动调整自动锁定'+link('sc-replan','重新排期')+(previewRows.some(t=>t.locked)?link('sc-unlock-all','解除全部锁定'):''))}</div>`;
+      (picked.size ? link('sc-unpick','清空选择')+link('rv-remove-selected','移出所选 '+picked.size+' 条')+
+        (pickedRepeats?link('rv-allow-selected','允许所选重复发布')+link('rv-skip-selected','跳过所选重复'):'')+
+        (timed?link('sc-shift','批量调整 '+picked.size+' 条'):'') : ''))}
+      ${timed?row((removed.length?link('sc-fill','自动补位'):'')+
+        (previewRows.some(t=>t.issue&&!t.locked)?link('sc-postpone','顺延异常时间'):'')+
+        link('sc-replan','重新排期')+(previewRows.some(t=>t.locked)?link('sc-unlock-all','解除全部锁定'):'')):''}</div>`;
   }
   function reviewRow(t,previous) {
+    const box=`<input type="checkbox" aria-label="选择 ${esc(t.title)}" data-tick="${esc(t.key)}" ${picked.has(t.key)?'checked':''}>`;
+    if(t.scheduledAt==null) return {tick:box};
     const d=time.date(t.scheduledAt), at=time.format(t.scheduledAt).slice(11);
     const heading = d===previous ? '' : `<div class="sc-day-head">${d}　星期${week[time.weekday(t.scheduledAt)]}</div>`;
-    const tick = `<input type="checkbox" aria-label="选择 ${esc(t.title)}" data-tick="${esc(t.timeKey)}" ${picked.has(t.timeKey)?'checked':''}>
+    const tick = `${box}
       <div class="sc-clock">${at}${t.locked?sub('已锁定'):''}</div>`;
     return {d,heading,tick,actions:link('sc-edit','改时间',t.timeKey)+(t.locked?link('sc-unlock','解锁',t.timeKey):'')};
   }
@@ -213,10 +222,10 @@ window.createSchedulePanel = ui => {
     return '';
   }
   let adjustment;
-  async function reviewAction(key,id,regenerate,redraw) {
+  async function reviewAction(key,id,regenerate,redraw,removed) {
     const next = {...rule.pins};
     switch (key) {
-      case 'sc-pick': for(const t of matches) picked.add(t.timeKey); return redraw();
+      case 'sc-pick': for(const t of matches) picked.add(t.key); return redraw();
       case 'sc-unpick': picked.clear(); return redraw();
       case 'sc-edit': {
         const t=previewRows.find(t=>t.timeKey===id);
@@ -230,7 +239,7 @@ window.createSchedulePanel = ui => {
         time.validate(time.parse(v)); next[adjustment[0]]=v; break;
       }
       case 'sc-shift':
-        adjustment=previewRows.filter(t=>picked.has(t.timeKey));
+        adjustment=previewRows.filter(t=>picked.has(t.key));
         return openModal('批量调整 '+adjustment.length+' 条任务',`<div class="qs-full qs-row">
           <select id="sc-direction" aria-label="移动方向"><option value="1">延后</option><option value="-1">提前</option></select>
           <input type="number" id="sc-delta" aria-label="偏移量" min="1" max="10080" value="1">
@@ -241,6 +250,16 @@ window.createSchedulePanel = ui => {
         const minutes=value('delta')*value('duration');
         if (!Number.isInteger(value('delta')) || minutes<1 || minutes>10080) throw new Error('请选择 1 分钟至 7 天的偏移量。');
         for (const t of adjustment) next[t.timeKey]=time.format(t.scheduledAt+value('direction')*minutes*time.minute);
+        break;
+      }
+      case 'sc-fill': case 'sc-postpone': {
+        const fill=key==='sc-fill';
+        const changes=fill?time.compact(previewRows,removed,current(),await request('reservations')):
+          time.postpone(previewRows,current(),await request('reservations'));
+        const n=Object.keys(changes).length;
+        if(!n) throw new Error(fill?'没有可前移的未锁定任务。':'没有可顺延的时段，请手动改时间或调整排期规则。');
+        Object.assign(next,changes);
+        notify('已'+(fill?'补位':'顺延')+n+' 条，调整结果已锁定，请核对后提交。');
         break;
       }
       case 'sc-unlock': delete next[id]; break;
@@ -314,6 +333,6 @@ window.createSchedulePanel = ui => {
     ui.listCalendar(periodRows);
     footer('只显示栖页创建的定时任务'+sub('平台已接收的任务，请在百家号修改或撤销。'),primary('new-batch','新建发布'));
   }
-  return {reset,resetReview,current,render,readField,change,ruleAction,review,filter,selection,reviewRow,reviewChange,reviewAction,
+  return {picked,clearFilters:()=>{dayFilter='';accountFilter='';},reset,resetReview,current,render,readField,change,ruleAction,review,filter,selection,reviewRow,reviewChange,reviewAction,
     calendar,calendarAction,refresh:async()=>{reservations=await request('reservations');}};
 };

@@ -1,6 +1,7 @@
 'use strict';
 
 const { ORIGIN, EDITOR_URL } = require('./plan');
+const { inEmptyEditor } = require('./editor-session');
 const { inspectorCode } = require('./page-scripts');
 const { openSchedule } = require('./schedule-dialog');
 const timing = require('./schedule');
@@ -52,10 +53,20 @@ async function prepare(inspector, { url, title, body, headings = [], jpeg, targe
   const mode = () => unique(coverModes().filter(n => jpeg ? label(n) === '单图' : /^无(图|封面)$/.test(label(n))));
   const selected = n => n && (n.querySelector('input:checked,[aria-checked=true],.cheetah-radio-checked') ||
     n.matches('.cheetah-radio-wrapper-checked,[aria-checked=true]'));
-  const coverImage = () => find('.coverUploaderView img,.coverUploaderView .container,.coverUploaderView [style],' +
-    '#bjhNewsCover img[class*="coverImg"],#bjhNewsCover [class*="coverWrapper"] img').some(
-    n => n.tagName === 'IMG' ? n.complete && n.naturalWidth > 0 : getComputedStyle(n).backgroundImage.includes('url('));
-  const coverOK = () => (!coverModes().length || selected(mode())) && (!jpeg || coverImage());
+  // An empty uploader can contain a decorative icon or a drop-zone
+  // background. Only ignore explicit placeholders, never a draft thumbnail.
+  const coverNodes = () => find('.coverUploaderView img,.coverUploaderView .container,.coverUploaderView [style],' +
+    '#bjhNewsCover img[class*="coverImg"],#bjhNewsCover [class*="coverWrapper"] img')
+    .filter(n=>!n.closest('[data-placeholder="true"],[class*="uploadIcon"],[class*="placeholderIcon"]'))
+    .filter(n=>n.tagName==='IMG' ? n.currentSrc || n.getAttribute('src') : getComputedStyle(n).backgroundImage.includes('url('));
+  const coverSource = () => coverNodes().map(n => n.tagName === 'IMG' ? (n.currentSrc || n.getAttribute('src')) :
+      getComputedStyle(n).backgroundImage.match(/url\(.+?\)/)?.[0]).filter(Boolean);
+  const coverImage = () => coverNodes().length>0;
+  const loadedCover = () => coverNodes().some(n=>n.tagName!=='IMG' || n.complete && n.naturalWidth>0);
+  let verifiedCover;
+  const coverOK = () => (!coverModes().length || selected(mode())) &&
+    (jpeg ? loadedCover() && (!verifiedCover || verifiedCover === JSON.stringify(coverSource())) :
+      !coverImage());
 
   const levels = new Map(headings.map(h => [h.line,h.level]));
   const lines = body.split('\n');
@@ -83,7 +94,10 @@ async function prepare(inspector, { url, title, body, headings = [], jpeg, targe
   // A page can restore an old article asynchronously, including when an
   // editor first receives focus. Observe without clearing or saving it.
   function inspectDraft(field,editor) {
-    return { title:fieldState(field,title), body:bodyState(editor), cover:coverImage() };
+    const nodes=coverNodes();
+    return { title:fieldState(field,title), body:bodyState(editor), cover:nodes.length>0,
+      ...(nodes.length && {coverIndicators:nodes.slice(0,6).map(n=>n.tagName==='IMG'?
+        (n.complete && n.naturalWidth?'image':'pending-image'):'background')}) };
   }
   function checkFields(field,editor) {
     check();
@@ -169,6 +183,7 @@ async function prepare(inspector, { url, title, body, headings = [], jpeg, targe
       await until(() => selected(mode()), '封面模式未能选中。');
     }
     if (!jpeg) {
+      if (coverImage()) throw new Error('页面出现了其他封面，已停止提交。');
       if (modernCover() && !mode()) throw new Error(missingCover());
       return;
     }
@@ -235,6 +250,7 @@ async function prepare(inspector, { url, title, body, headings = [], jpeg, targe
     mark('confirm-cover');
     save.click();
     await until(() => !visible(modal) && coverOK(), '请检查封面尺寸或平台裁剪要求。');
+    verifiedCover = JSON.stringify(coverSource());
   }
   try {
     mark('locate-editor');
@@ -246,7 +262,6 @@ async function prepare(inspector, { url, title, body, headings = [], jpeg, targe
     const { field, editor } = controls;
     mark('check-existing-draft');
     draft = inspectDraft(field,editor);
-    const restored = s => s.title === 'matches' && s.body === 'matches' && !s.cover;
     const empty = s => emptyField(s.title) && emptyField(s.body) && !s.cover;
     // Some versions show a plain text prompt which only disappears on
     // focus. If unmarked text remains, treat it as a real draft.
@@ -257,7 +272,7 @@ async function prepare(inspector, { url, title, body, headings = [], jpeg, targe
       await delay(180);
       draft = checkFields(field,editor);
     }
-    if (!empty(draft) && !restored(draft)) protectDraft(draft);
+    if (!empty(draft)) protectDraft(draft);
     if (field.maxLength > 0 && title.length > field.maxLength) {
       throw new Error('当前账号的标题框只允许 '+field.maxLength+' 个字符，请核对页面限制。未截断标题。');
     }
@@ -268,13 +283,9 @@ async function prepare(inspector, { url, title, body, headings = [], jpeg, targe
     }
     await delay(300);
     const stable = checkFields(field,editor);
-    if (restored(draft) && restored(stable)) {
-      mark('reuse-reviewed-text');
-    } else {
-      if (!empty(draft) || !empty(stable)) protectDraft(empty(stable) ? draft : stable);
-      await writeTitle(field,editor);
-      await writeBody(field,editor);
-    }
+    if (!empty(draft) || !empty(stable)) protectDraft(empty(stable) ? draft : stable);
+    await writeTitle(field,editor);
+    await writeBody(field,editor);
     function validateText() {
       check();
       const live = getEditor();
@@ -409,10 +420,11 @@ async function watchReceipt(wc, scheduledAt) {
 const reopen = Symbol('occupied editor before writing');
 async function deliverArticle(session, task, options) {
   if (task.scheduledAt != null) timing.validate(task.scheduledAt);
-  const first = await attemptEditor(session, task, options, false);
-  // Only retry a read-only inspection. Each attempt owns its window and
-  // shares the account session without clearing drafts, storage or cookies.
-  if (first === reopen) return attemptEditor(session, task, options, true);
+  const open = alternate => inEmptyEditor(session,task.profileId,options.signal,
+    clean=>attemptEditor(clean,task,options,alternate));
+  const first = await open(false);
+  // Only the read-only preflight can request a second clean window.
+  if (first === reopen) return open(true);
   return first;
 }
 
@@ -458,7 +470,7 @@ async function attemptEditor(session, task, { cover, signal, beforeSubmit }, alt
     const data = { url, title: task.title, body: task.body, headings:task.headings, jpeg: cover?.toString('base64'), target };
     const ready = await bounded(run('(' + prepare + ')(' + inspectorCode + ',' + JSON.stringify(data) + ',' + openSchedule + ')'), target ? 135000 : 95000);
     if (ready?.occupied && !alternate && wc.getURL() === url && !wc.isLoadingMainFrame()) return reopen;
-    if (ready?.occupied && alternate) throw new Error('两个新建入口都恢复了稿件。' + ready.error);
+    if (ready?.occupied && alternate) throw new Error('两个独立窗口仍检测到内容。' + ready.error);
     if (!ready?.ready) throw new Error(ready?.error || '未能准备文章。');
     observe = await bounded(watchReceipt(wc,task.scheduledAt), 5000);
     if (wc.getURL() !== url || wc.isLoadingMainFrame()) throw new Error('发布页面已改变。');
@@ -488,7 +500,7 @@ async function attemptEditor(session, task, { cover, signal, beforeSubmit }, alt
         } catch { detail = { page:{match:'unavailable'}, actions:[] }; }
       }
       error.diagnostic = { schema:'qiye.editor/1', platform:'baijiahao', source:'worker', version,
-        phase, editorAttempt:alternate ? 2 : 1, elapsedMs:Date.now()-started, ...detail };
+        phase, isolatedEditor:true, editorAttempt:alternate ? 2 : 1, elapsedMs:Date.now()-started, ...detail };
     }
     throw error;
   } finally {

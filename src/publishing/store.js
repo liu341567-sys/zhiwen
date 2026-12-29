@@ -55,14 +55,20 @@ class Studio {
       CREATE TABLE IF NOT EXISTS job_covers(
         job INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, cover TEXT NOT NULL REFERENCES covers(id)
       );
-      CREATE UNIQUE INDEX IF NOT EXISTS once_per_account ON jobs(profileId,fingerprint)
-        WHERE state <> 'cancelled';
+      CREATE INDEX IF NOT EXISTS job_history ON jobs(profileId,fingerprint,id) WHERE state<>'cancelled';
+      CREATE UNIQUE INDEX IF NOT EXISTS once_per_task ON jobs(batch,mediaId,profileId);
       CREATE INDEX IF NOT EXISTS batch_jobs ON jobs(batch,state);
       CREATE INDEX IF NOT EXISTS account_jobs ON jobs(profileId,state);
       CREATE INDEX IF NOT EXISTS waiting_jobs ON jobs(state,id);
     `);
     const columns = this.db.prepare('PRAGMA table_info(jobs)').all().map(c=>c.name);
     this.transaction(()=>{
+      // Historical matches now require explicit review. Per-batch uniqueness
+      // and the durable submitting/verify states still guard against retries.
+      this.db.exec('DROP INDEX IF EXISTS once_per_account');
+      if (!this.db.prepare('PRAGMA table_info(batches)').all().some(c=>c.name==='name')) {
+        this.db.exec("ALTER TABLE batches ADD COLUMN name TEXT NOT NULL DEFAULT ''");
+      }
       if (!columns.includes('scheduledAt')) this.db.exec('ALTER TABLE jobs ADD COLUMN scheduledAt INTEGER');
       if (!columns.includes('scheduleCap')) this.db.exec('ALTER TABLE jobs ADD COLUMN scheduleCap INTEGER NOT NULL DEFAULT 0');
       this.db.exec('CREATE INDEX IF NOT EXISTS calendar_times ON jobs(scheduledAt,profileId) WHERE scheduledAt IS NOT NULL');
@@ -148,19 +154,36 @@ class Studio {
   requiredCovers() {
     return new Set(this.db.prepare('SELECT DISTINCT j.profileId '+jobSource+' WHERE '+needsCover).all().map(j=>j.profileId));
   }
-  plan(input, profiles, preview = false) {
+  plan(input, profiles, preview = false, approvals = []) {
     const plan = makePlan(input, id => this.read(id), profiles, id => this.hasCover(id), {preview,required:this.requiredCovers()});
-    const exists = this.db.prepare("SELECT state FROM jobs WHERE profileId=? AND fingerprint=? AND state<>'cancelled'");
+    // Allocate times before omitting rows. A removal must not advance
+    // another article's time, picture or turn in round-robin distribution.
+    if (input.schedule !== undefined) timing.assign(plan.tasks,input.schedule,plan.mode,this.reservations());
+    plan.removed=plan.tasks.filter(t=>t.removed);
+    plan.tasks=plan.tasks.filter(t=>!t.removed);
+    if (!preview && !plan.tasks.length) throw new Error('没有待提交任务，请恢复任务或重新选择文章。');
+    plan.name=text(input.name || '',60,'计划名称');
+    const previous=this.db.prepare(`SELECT id,state,updated,scheduledAt FROM jobs
+      WHERE profileId=? AND fingerprint=? AND state<>'cancelled' ORDER BY id DESC LIMIT 1`);
+    const approved=new Set(approvals);
+    const first=new Map();
     for (const task of plan.tasks) {
-      if (exists.get(task.profileId, task.fingerprint)) {
-        if (preview) { task.duplicate = true; continue; }
-        throw new Error('《' + plan.drafts.get(task.mediaId).title + '》在「' + task.profileName + '」已有同内容的任务，请查看发布记录并调整分配。');
+      const key=task.profileId+':'+task.fingerprint;
+      const other=first.get(key);
+      if (other) {
+        task.sameBatch=other.key;
+        other.duplicate=true;
+      } else first.set(key,task);
+      const prior=previous.get(task.profileId,task.fingerprint);
+      if (prior) task.previous={...prior};
+      if (prior || other) {
+        task.duplicate=true;
+        task.repeatToken=digest(JSON.stringify([task.key,task.fingerprint,task.sameBatch,prior]));
+        if (!preview && !approved.has(task.repeatToken)) {
+          throw new Error(prior?'此账号已有同内容的任务，请核对后选择是否重复发布。':'同一账号重复分配了相同文章，请核对后选择是否重复发布。');
+        }
       }
-    }
-    if (input.schedule !== undefined) {
-      timing.assign(plan.tasks,input.schedule,plan.mode,this.reservations());
-      const issue = plan.tasks.find(t=>t.issue);
-      if (!preview && issue) throw new Error(issue.issue + '，请重新核对排期。');
+      if (!preview && task.issue) throw new Error(task.issue+'，请重新核对排期。');
     }
     return plan;
   }
@@ -182,11 +205,13 @@ class Studio {
     if (this.submitted(id)) return id;
     const time = Date.now();
     return this.transaction(() => {
-      this.db.prepare('INSERT INTO batches(id,created) VALUES(?,?)').run(id, time);
+      this.db.prepare('INSERT INTO batches(id,created,name) VALUES(?,?,?)').run(id,time,plan.name || '');
       const addDraft = this.db.prepare('INSERT INTO drafts VALUES(?,?,?,?,?)');
       const addHeadings = this.db.prepare('INSERT INTO draft_headings VALUES(?,?,?)');
       const addJob = this.db.prepare('INSERT INTO jobs(batch,mediaId,profileId,profileName,fingerprint,updated,scheduledAt,scheduleCap) VALUES(?,?,?,?,?,?,?,?)');
+      const used=new Set(plan.tasks.map(t=>t.mediaId));
       for (const d of plan.drafts.values()) {
+        if (!used.has(d.id)) continue;
         addDraft.run(id, d.id, d.title, d.body, d.cover);
         if (d.headings.length) addHeadings.run(id,d.id,JSON.stringify(d.headings));
       }
@@ -224,7 +249,10 @@ class Studio {
     return JSON.parse(row.report);
   }
   batches() {
-    return this.db.prepare(`SELECT b.id,b.created,b.paused,count(*) AS total,
+    return this.db.prepare(`SELECT b.id,b.created,b.paused,b.name,count(*) AS total,
+      count(DISTINCT j.profileId) AS accounts,count(DISTINCT j.mediaId) AS articles,
+      min(j.scheduledAt) AS firstAt,max(j.scheduledAt) AS lastAt,
+      (SELECT title FROM drafts WHERE batch=b.id ORDER BY rowid LIMIT 1) AS firstTitle,
       sum(j.state IN ('submitted','scheduled','published')) AS sent,sum(j.state='cancelled') AS cancelled,
       count(j.scheduledAt) AS timed,sum(j.state='scheduled') AS scheduled,sum(j.state='published') AS published,
       sum(j.state='verify') AS uncertain,sum(j.state='blocked') AS blocked,

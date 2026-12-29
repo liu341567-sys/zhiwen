@@ -118,9 +118,95 @@
       t.scheduledAt = t.locked ? parse(pins[t.timeKey]) : proposed;
       t.scheduleCap = cap;
     }
-    return check(tasks,reserved,cap,now,rule.mode==='once' && rule.together===true);
+    check(tasks.filter(t=>!t.removed),reserved,cap,now,rule.mode==='once' && rule.together===true);
+    return tasks;
   }
-  const api = { assign,check,validate,problem,format,date,weekday,parse,minute,hour,day };
+  const streamKey=(rule,t)=>rule.scope==='account'?t.profileId:'all';
+
+  // Borrow only slots freed by an actual removal. Locked rows and their
+  // timestamps are never moved or consumed, including across accounts.
+  function compact(tasks,removed,rule,reserved=[],now=Date.now()) {
+    const free=new Map(), changes={};
+    const occupied=new Set(tasks.map(t=>streamKey(rule,t)+'|'+t.scheduledAt));
+    const busy=new Set(reserved.map(t=>t.profileId+'|'+t.scheduledAt));
+    function add(t) {
+      const k=streamKey(rule,t);
+      if(!free.has(k)) free.set(k,[]);
+      free.get(k).push(t.scheduledAt);
+    }
+    for(const t of removed) {
+      const id=streamKey(rule,t)+'|'+t.scheduledAt;
+      if(!occupied.has(id) && !problem(t.scheduledAt,now)) { add(t); occupied.add(id); }
+    }
+    for(const t of tasks) if(!t.locked) add(t);
+    for(const slots of free.values()) slots.sort((a,b)=>b-a);
+    for(const t of [...tasks].sort((a,b)=>a.scheduledAt-b.scheduledAt)) {
+      if(t.locked) continue;
+      const slots=free.get(streamKey(rule,t));
+      let at=slots.pop();
+      while(at<t.scheduledAt && busy.has(t.profileId+'|'+at)) at=slots.pop();
+      if(at<t.scheduledAt && !problem(at,now)) changes[t.timeKey]=format(at);
+    }
+    return changes;
+  }
+
+  // Move only unlocked rows with a timing issue. Preserve valid tasks,
+  // account limits, reserved slots and the configured interval/day pattern.
+  function postpone(tasks,rule,reserved=[],now=Date.now()) {
+    const changes={}, used=new Set(), occupied=new Set(), limits=new Map(), totals=new Map();
+    const dailyKey=(t,at)=>t.profileId+'|'+date(at);
+    const together=rule.mode==='once' && rule.together;
+    const key=(t,at)=>streamKey(rule,t)+'|'+at;
+    const mark=(t,at,external=false)=>{
+      const dayKey=dailyKey(t,at);
+      totals.set(dayKey,(totals.get(dayKey)||0)+1);
+      if(t.scheduleCap) limits.set(dayKey,Math.min(limits.get(dayKey)||Infinity,t.scheduleCap));
+      if(external) occupied.add(t.profileId+'|'+at);
+      else used.add(key(t,at));
+    };
+    for(const t of reserved) mark(t,t.scheduledAt,true);
+    const pending=[];
+    for(const t of tasks) {
+      if(!t.locked && t.issue && t.scheduledAt<=now+7*day) pending.push(t);
+      else mark(t,t.scheduledAt);
+    }
+    // A daily limit or collision marks every row in that group. Reserve
+    // viable originals first so fixing one expired slot doesn't move others.
+    const available=(t,at)=>{
+      const d=dailyKey(t,at);
+      return (together||!used.has(key(t,at))) && !occupied.has(t.profileId+'|'+at) &&
+        (totals.get(d)||0)<Math.min(rule.cap||Infinity,limits.get(d)||Infinity);
+    };
+    const move=[];
+    for(const t of pending.sort((a,b)=>a.scheduledAt-b.scheduledAt)) {
+      if(!problem(t.scheduledAt,now) && available(t,t.scheduledAt)) mark(t,t.scheduledAt);
+      else move.push(t);
+    }
+    const cursors=new Map();
+    const floor=Math.ceil((now+hour+5*minute)/(5*minute))*5*minute;
+    for(const t of move) {
+      const k=streamKey(rule,t);
+      if(!cursors.has(k)) {
+        const next=sequence(rule);
+        let at=rule.mode==='once'?Math.max(floor,t.scheduledAt):next();
+        // Bound stale rules and cap a search at the platform horizon.
+        if(rule.mode!=='once' && at<now-8*day) throw new Error('起始日期过早，请返回排期页调整。');
+        cursors.set(k,{at,next});
+      }
+      const cursor=cursors.get(k);
+      while(cursor.at<=now+7*day) {
+        const at=cursor.at;
+        if(at>=floor && at>=t.scheduledAt && available(t,at)) {
+          mark(t,at);
+          if(at!==t.scheduledAt) changes[t.timeKey]=format(at);
+          break;
+        }
+        cursor.at=rule.mode==='once'?at+5*minute:cursor.next();
+      }
+    }
+    return changes;
+  }
+  const api = { compact,postpone,assign,check,validate,problem,format,date,weekday,parse,minute,hour,day };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else window.qiyeSchedule = api;
 })();

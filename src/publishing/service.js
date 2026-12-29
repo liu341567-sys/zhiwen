@@ -14,17 +14,20 @@ class Publisher {
     const plan = this.store.plan(input, this.profiles(), true);
     const id = randomUUID();
     this.ticket = { id, input, ...plan };
-    return { id, tasks: plan.tasks.map(({ mediaId, profileId, profileName, duplicate, scheduledAt, issue, timeKey, locked,coverId,requiresCover,size }) => {
-      const draft = plan.drafts.get(mediaId);
-      return { mediaId, profileId, profileName, duplicate, title: draft.title, cover: !!draft.cover,
-        size,coverId,requiresCover, headingCount:draft.headings.length, scheduledAt, issue, timeKey, locked };
-    }) };
+    const describe=({key,mediaId,profileId,profileName,duplicate,previous,sameBatch,repeatToken,
+      scheduledAt,issue,timeKey,locked,coverId,requiresCover,size})=>{
+      const draft=plan.drafts.get(mediaId);
+      return {key,mediaId,profileId,profileName,duplicate,previous,sameBatch,repeatToken,title:draft.title,cover:!!draft.cover,
+        size,coverId,requiresCover,headingCount:draft.headings.length,scheduledAt,issue,timeKey,locked};
+    };
+    return {id,tasks:plan.tasks.map(describe),removed:plan.removed.map(describe)};
   }
 
-  confirm(id) {
+  confirm(ticket) {
+    const {id,approvals=[]}=typeof ticket==='string'?{id:ticket}:ticket;
     if (this.store.submitted(id)) return id;
     if (!id || this.ticket?.id !== id || this.stopping) throw new Error('请重新核对任务后确认。');
-    const plan = this.store.plan(this.ticket.input, this.profiles());
+    const plan = this.store.plan(this.ticket.input, this.profiles(),false,approvals);
     if (JSON.stringify(plan.tasks) !== JSON.stringify(this.ticket.tasks)) throw new Error('分配发生变化，请重新核对。');
     this.store.enqueue(id, plan);
     this.ticket = null;

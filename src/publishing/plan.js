@@ -63,7 +63,7 @@ function makePlan(input, read, profiles, hasCover, {preview=false, required=new 
   const owned = new Map(targets.map(p => [p.id, p]));
   const drafts = new Map();
   const tasks = [];
-  const pairs = new Map();
+  const removed = new Set(input.removed || []);
   const errors = [];
   let size = 0;
   for (const [i, item] of articles.entries()) {
@@ -83,17 +83,12 @@ function makePlan(input, read, profiles, hasCover, {preview=false, required=new 
     const assignment = Object.hasOwn(overrides, item.id) ? owned.get(overrides[item.id]) : targets[i % targets.length];
     for (const p of mode === 'all' ? targets : [assignment]) {
       if (!p) throw new Error('指定账号已退出本批次，请检查分配。');
-      const key = p.id + ':' + fingerprint;
-      const task = { profileId:p.id, profileName:p.name, mediaId:item.id, fingerprint, coverId:draft.cover, size:check.size };
-      if (!draft.cover && required.has(p.id)) {
+      const key = item.id + '@' + p.id;
+      const task = { key, removed:removed.has(key), profileId:p.id, profileName:p.name, mediaId:item.id, fingerprint, coverId:draft.cover, size:check.size };
+      if (!task.removed && !draft.cover && required.has(p.id)) {
         task.requiresCover = true;
         if (!preview) errors.push('「'+p.name+'」需要封面，请为《'+draft.title.slice(0,64)+'》补图。');
       }
-      if (pairs.has(key)) {
-        if (!preview) throw new Error('同一账号重复分配了《' + draft.title + '》，请取消重复项。');
-        pairs.get(key).duplicate = task.duplicate = true;
-      }
-      pairs.set(key,task);
       tasks.push(task);
     }
   }

@@ -5,7 +5,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { _electron } = require('playwright-core');
-const { partitionFor, ProfileStore } = require('../src/profile-store');
+const { partition } = require('../src/publishing/editor-session');
+const { ProfileStore } = require('../src/profile-store');
 const { EDITOR_URL } = require('../src/publishing/plan');
 const time = require('../src/publishing/schedule');
 const root = path.resolve(__dirname, '..');
@@ -85,7 +86,7 @@ async function run() {
           return new Response(content,{headers:{'Content-Type':'text/html;charset=UTF-8'}});
         });
       });
-    },{url:EDITOR_URL,partitions:accounts.map(p=>partitionFor(p.id)),html,picker,standard});
+    },{url:EDITOR_URL,partitions:accounts.map(p=>partition(p.id)),html,picker,standard});
     for(let i=0;i<200&&!page;i++){
       page=app.windows().find(p=>p.url().endsWith('/renderer/index.html'));
       if(!page) await new Promise(resolve=>setTimeout(resolve,50));
@@ -160,7 +161,7 @@ async function run() {
     assert.deepEqual(await posts(),[]);
     assert.match(await button('confirm').innerText(),/确认平台定时 3 条/);
     await press('confirm');
-    await page.locator('#qs-batches').waitFor();
+    await page.locator('.pv-record').first().waitFor();
     const [batch]=(await studio('batches')).batches;
     const result=await waitFor(batch.id,['scheduled','scheduled','scheduled']);
     assert.deepEqual(result.map(t=>time.format(t.scheduledAt)),['09:25','11:35','14:00'].map(v=>target+'T'+v));
