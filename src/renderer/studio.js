@@ -37,7 +37,9 @@ window.createStudioController = ({ api, notify, action }) => {
   const pad = s => `<div class="qs-pad">${s}</div>`;
   const note = s => `<div class="qs-warn">${esc(s)}</div>`;
   const check = (key, label, on) => `<label class="qs-flag"><input type="checkbox" id="qs-${key}" ${on ? 'checked' : ''}>${label}</label>`;
-  const logo = '<span class="qs-platform"><img alt="" src="../assets/platforms/baijiahao.png">百家号</span>';
+  const {platforms}=window.qiyePreflight;
+  const platformName=id=>platforms[id]?.name || '发布平台';
+  const logo=id=>'<span class="qs-platform"><img alt="" src="../assets/platforms/'+esc(id)+'.png">'+platformName(id)+'</span>';
   const badge = (key, cover) => `<span class="qs-badge">${cover ? thumb(cover) : icon(key)}</span>`;
   const thumb = id => `<img class="qs-cover-view" draggable="false" data-thumb="${esc(id)}" alt="封面">`;
   const status = (s, cls = '') => `<span class="qs-status ${cls}">${esc(s)}</span>`;
@@ -56,8 +58,12 @@ window.createStudioController = ({ api, notify, action }) => {
   let library = new Map(), accounts = new Map(), rows = [], filtered = [];
   const picks = { library:new Set(), article: new Set(), photos: new Set(), video: new Set() };
   const targets = new Set(), edits = new Map();
-  let spread = 'round', overrides = {}, addTopics = false, baijiahaoAI = false, preview;
-  const declaration = choice => choice == null ? '' : choice ? 'AI 声明已开启' : 'AI 声明未开启';
+  let spread = 'round', overrides = {}, addTopics = false, ai = false, preview;
+  let platform='baijiahao';
+  const declaration = plan => {
+    const choice=plan[plan.platform+'AI'];
+    return choice==null ? '' : choice ? 'AI 声明已开启' : 'AI 声明未开启';
+  };
   const preflight=window.qiyePreflight;
   const covers=window.createCoverTools({root,esc,btn,attr,link,sub,thumb,row,request,guarded,commit:changePool});
   let common=covers.fresh(), issueFilter='', skipped=new Set();
@@ -70,7 +76,7 @@ window.createStudioController = ({ api, notify, action }) => {
   let jobRows = new Map(), batchRows = new Map(), historyView;
   let removed=new Set(), approved=new Set(), deferred=new Set(), reviewFilter='', lastRemoval=[];
   const plans=window.createPlanViews({get,esc,option,sub,pad,btn,primary,link,attr,check,row,count,icon,dialog,
-    openModal,footer,empty,paginate,badge,loadThumbnails,search,date,status,
+    openModal,footer,empty,paginate,badge,loadThumbnails,search,date,status,platformName,
     selected:selectedArticles,items:()=>[...library.values()].filter(x=>x.kind==='article'),
     apply:selection=>{
       for (const id of picks.article) if (!selection.has(id)) setPicked(id,false);
@@ -112,10 +118,15 @@ window.createStudioController = ({ api, notify, action }) => {
     finally { busy = false; root.removeAttribute('aria-busy'); }
   }
   function resetSearch() { query = ''; issueFilter=''; only = false; page = 0; folder = ''; }
+  const accountsFor = id => [...accounts.values()].filter(p=>p.platform===id);
+  function resetDestination(id) {
+    platform=id; ai=false; preview=null; overrides={}; spread='round';
+    targets.clear(); panel.reset(); removed.clear(); approved.clear(); deferred.clear();
+    lastRemoval=[]; reviewFilter=''; skipped.clear();
+  }
   function resetBatch() {
-    baijiahaoAI = false;
-    panel.reset(); plans.reset(); removed.clear(); approved.clear(); deferred.clear(); lastRemoval=[]; reviewFilter='';
-    targets.clear(); edits.clear(); overrides = {}; common=covers.fresh(); skipped.clear(); addTopics = false; spread = 'round'; preview = null;
+    resetDestination('baijiahao');
+    plans.reset(); edits.clear(); common=covers.fresh(); addTopics=false;
   }
   function updateCount(batches) {
     outstanding = batches.filter(b=>b.queued+b.running>0).length;
@@ -131,7 +142,7 @@ window.createStudioController = ({ api, notify, action }) => {
     library = byId(media);
     accounts = byId(profiles);
     for (const set of Object.values(picks)) for (const id of set) if (!library.has(id)) set.delete(id);
-    for (const id of targets) if (!accounts.has(id)) targets.delete(id);
+    for (const id of targets) if (accounts.get(id)?.platform!==platform) targets.delete(id);
     for (const [id, profileId] of Object.entries(overrides)) if (!targets.has(profileId)) delete overrides[id];
     if (targets.size < 2) spread = 'round';
   }
@@ -148,8 +159,9 @@ window.createStudioController = ({ api, notify, action }) => {
     const pending = '<small id="qs-outstanding" title="排队及执行中的计划" ' + (outstanding ? '' : 'hidden') + '>' + outstanding + '</small>';
     const nav = Object.keys(modes).map(key => btn('mode', icon(key) + modes[key] + (key === 'history' ? pending : ''), '',
       attr(key) + (mode === key ? ' aria-current="page"' : ''))).join('');
-    const bar = steps.map((s,i)=>i<step ? btn('to-step','<i>'+icon('check')+'</i>'+s,'qs-step',attr(i)) :
-      `<span class="qs-step" ${i===step?'aria-current="step"':''}><i>${i+1}</i>${s}</span>`).join('<span class="qs-connector"></span>');
+    const path=platforms[platform].scheduling ? [0,1,2,3,4] : [0,1,2,4];
+    const bar = path.map((i,index)=>i<step ? btn('to-step','<i>'+icon('check')+'</i>'+steps[i],'qs-step',attr(i)) :
+      `<span class="qs-step" ${i===step?'aria-current="step"':''}><i>${index+1}</i>${steps[i]}</span>`).join('<span class="qs-connector"></span>');
     get('nav').innerHTML = nav;
     get('steps').innerHTML = mode === 'send' ? bar : '';
     historyToken++;
@@ -230,12 +242,17 @@ window.createStudioController = ({ api, notify, action }) => {
   }
 
   function accountsPage() {
-    get('head').innerHTML = pad('<div><h2>选择账号</h2></div>' + sub('发布期间请勿切换登录账号。'))+'<div class="qs-rule">'+plans.field()+'</div>';
+    const list=accountsFor(platform);
+    const choices=Object.keys(platforms).map(id=>btn('platform',logo(id)+'<small>'+accountsFor(id).length+'</small>',
+      'qs-destination',attr(id)+' aria-pressed="'+(id===platform)+'"')).join('');
+    get('head').innerHTML = pad('<h2>选择账号</h2>' + sub('发布期间请勿切换登录账号。'))+
+      '<div class="qs-rule"><div class="qs-summary"><div class="qs-destinations" role="group" aria-label="发布平台">'+
+      choices+'</div>'+plans.field()+'</div></div>';
     get('filters').innerHTML = `<div class="qs-row qs-tools">${search('搜索环境名、备注或编号')}${check('only','只看已选',only)}</div>`;
-    paginate([...accounts.values()].filter(x => (!only || targets.has(x.id)) && matches(x.name, x.notes, x.id)), x =>
+    paginate(list.filter(x => (!only || targets.has(x.id)) && matches(x.name, x.notes, x.id)), x =>
       `<div class="qs-entry">${selectable(x, [x.id.slice(0, 8), x.notes].filter(Boolean).join(' · '), badge('user'))}${link('open', '查看环境', x.id)}</div>`,
-      accounts.size ? empty('没有匹配的环境', '', link('reset', '清空筛选')) :
-        empty('还没有百家号环境', '先创建百家号环境并登录。', link('environments', '前往环境')), true);
+      list.length ? empty('没有匹配的环境', '', link('reset', '清空筛选')) :
+        empty('还没有'+platformName(platform)+'环境', '先创建'+(platform==='toutiao'?'头条号':'百家号')+'环境并登录。', link('environments', '前往环境')), true);
     footer('已选 ' + count(picks.article.size) + ' 篇文章 · ' + count(targets.size) + ' 个账号' + (targets.size ? link('clear','清空账号') : ''),
       btn('back','上一步') + primary('information','文章信息' + icon('go'), !targets.size));
   }
@@ -251,13 +268,14 @@ window.createStudioController = ({ api, notify, action }) => {
     return covers.allocate(items,common).map((draft,i)=>{
       const audience=spread==='all'?ids:[overrides[draft.id]||ids[i%ids.length]];
       const required=audience.some(id=>!removed.has(draft.id+'@'+id) && accounts.get(id)?.requiresCover);
-      const check=preflight.inspect(draft,{addTopics,required});
+      const check=preflight.inspect(draft,{addTopics,required,platform});
       return {...draft,...check};
     });
   }
   const included=()=>preparedArticles().filter(x=>!skipped.has(x.id));
   const issueTags=issues=>'<div class="cv-issues">'+issues.map(x=>status(x.label,x.warning?'qs-problem':'cv-error')).join('')+'</div>';
   function informationPage() {
+    const {name,titleLimit,scheduling}=platforms[platform];
     const articles=preparedArticles();
     const counts={all:0,title:0,body:0,cover:0};
     for (const x of articles) {
@@ -269,13 +287,13 @@ window.createStudioController = ({ api, notify, action }) => {
     const filters=[['','全部文章',articles.length],['all','只看异常',counts.all],['title','标题',counts.title],
       ['body','正文',counts.body],['cover','封面',counts.cover]];
     get('head').innerHTML=pad('<div><h2>文章信息</h2>'+
-      sub('标题 2–64 字，正文及话题最多 40,000 字。')+'</div>'+
+      sub('标题 2–'+titleLimit+' 字，正文及话题最多 40,000 字。')+'</div>'+
       row((clean?status(clean+' 篇通过'):'')+(counts.all?status(counts.all+' 篇需留意','qs-problem'):''))) +
       '<div class="qs-rule">'+covers.render(common,articles)+
-      '<div class="qs-platform-settings" role="group" aria-label="百家号设置">'+
-      '<strong><img alt="" src="../assets/platforms/baijiahao.png">百家号设置</strong>'+
-      check('baijiahao-ai','采用 AI 生成内容',baijiahaoAI)+
-      check('topics','在文末添加 #话题#',addTopics)+sub('适用于本计划全部文章')+'</div></div>';
+      '<div class="qs-platform-settings" role="group" aria-label="'+name+'设置">'+
+      '<strong><img alt="" src="../assets/platforms/'+platform+'.png">'+name+'设置</strong>'+
+      check(platform+'-ai',platforms[platform].declaration,ai)+
+      check('topics','在文末添加 #话题#',addTopics)+sub(scheduling?'适用于本计划全部文章':'整批立即发布')+'</div></div>';
     get('filters').innerHTML=`<div class="qs-row qs-tools">${search('搜索标题、话题或编号')}
       ${row(filters.filter(([key,,n])=>n || !key || key===issueFilter).map(([key,name,n])=>btn('info-filter',name+' '+n,'cv-filter',
         attr(key)+' aria-pressed="'+(key===issueFilter)+'"')).join(''))}</div>`;
@@ -283,7 +301,7 @@ window.createStudioController = ({ api, notify, action }) => {
       matches(x.id,x.title,...x.topics));
     paginate(visible,x=>{
       const picture=x.coverMissing||!x.cover?'':x.slot==null?'独立封面':'批量封面 '+covers.number(x.slot);
-      const meta=[x.titleSize+'/64 字',x.size+' 字正文'+structure(x.headingCount),picture,...x.topics.map(t=>'#'+t)];
+      const meta=[x.titleSize+'/'+titleLimit+' 字',x.size+' 字正文'+structure(x.headingCount),picture,...x.topics.map(t=>'#'+t)];
       return `<div class="qs-entry cv-article">
         <div class="qs-item">${badge('article',x.coverMissing?'':x.cover)}
         <div class="qs-copy"><span class="qs-name">${esc(x.title)}</span>${sub(meta.filter(Boolean).join(' · '))}</div></div>
@@ -292,13 +310,14 @@ window.createStudioController = ({ api, notify, action }) => {
     },empty('没有符合条件的文章','',link('reset','显示全部')));
     const hint=blocked?sub(blocked+' 篇需修改'):counts.cover?sub('无图发布取决于账号权限。'):'';
     footer('共 '+count(articles.length)+' 篇 · '+targets.size+' 个账号'+hint,btn('back','上一步')+
-      (counts.all && clean?btn('timeline-clean','仅排期通过项 '+clean+' 篇'):'')+
-      primary('timeline','发布排期'+icon('go'),!!blocked||!articles.length));
+      (counts.all && clean?btn('timeline-clean',(scheduling?'仅排期通过项 ':'仅核对通过项 ')+clean+' 篇'):'')+
+      primary('timeline',(scheduling?'发布排期':'核对任务')+icon('go'),!!blocked||!articles.length));
   }
   async function makePreview(keepFilter = false) {
     const input = {
       articles: included().map(({ id, revision,cover,slot }) => ({ id,revision,edit:edits.get(id),batchCover:slot==null?'':cover })),
-      accounts: [...targets], mode: spread, overrides, addTopics, baijiahaoAI, schedule:panel.current(), removed:[...removed],name:plans.name()
+      accounts: [...targets], mode: spread, overrides, addTopics, platform, [platform+'AI']:ai,
+      schedule:platforms[platform].scheduling?panel.current():{mode:'now'}, removed:[...removed],name:plans.name()
     };
     preview = await request('preview', input);
     if (keepFilter) draw();
@@ -311,7 +330,7 @@ window.createStudioController = ({ api, notify, action }) => {
     const {tasks,removed:omitted}=preview;
     const total=tasks.length, used=new Set(tasks.map(t=>t.profileId)).size;
     const repeats=tasks.filter(t=>t.repeatToken), pending=repeats.filter(pendingRepeat);
-    const timed=panel.current().mode!=='now';
+    const timed=platforms[platform].scheduling && panel.current().mode!=='now';
     const issues=tasks.filter(t=>t.issue).length, bare=tasks.filter(t=>!t.cover).length;
     const required=tasks.filter(t=>t.requiresCover).length;
     const ready=tasks.filter(t=>!needsReview(t)).length;
@@ -324,7 +343,7 @@ window.createStudioController = ({ api, notify, action }) => {
     const coverAction=bare&&!coverCount ? btn('cover-default',icon('plus')+'添加封面','button-secondary','data-pool="review"') : '';
     const method=timed?'平台定时':'立即发布';
     const heading=plans.name()||method;
-    const meta=[plans.name() && method,timed && '北京时间',declaration(preview.baijiahaoAI),
+    const meta=[platformName(preview.platform),plans.name() && method,timed && '北京时间',declaration(preview),
       required?required+' 条需补图':bare?bare+' 条无封面':'',detail].filter(Boolean).join(' · ');
     get('head').innerHTML=pad('<div><h2>'+esc(heading)+'</h2>'+(meta?sub(meta):'')+'</div>'+row(coverAction+assignment))+
       (skipped.size?note('已跳过 '+skipped.size+' 篇。'):'')+
@@ -449,7 +468,7 @@ window.createStudioController = ({ api, notify, action }) => {
     const todo=preview.tasks.filter(pendingRepeat);
     if(todo.length) {
       return openModal('确认重复发布','<p class="qs-full">本计划有 '+todo.length+' 条同账号重复任务待确认。'+
-        '继续后将立即向百家号提交本计划全部 '+preview.tasks.length+' 条任务，包含这些重复稿件。</p>',
+        '继续后将立即向'+platformName(preview.platform)+'提交本计划全部 '+preview.tasks.length+' 条任务，包含这些重复稿件。</p>',
         btn('dismiss','返回核对')+btn('rv-only','跳过重复项')+primary('rv-accept','允许重复并提交 '+preview.tasks.length+' 条'));
     }
     const sent=new Set(preview.tasks.map(t=>t.mediaId));
@@ -534,7 +553,7 @@ window.createStudioController = ({ api, notify, action }) => {
       get('filters').innerHTML = `<div class="qs-row qs-tools">${search('搜索标题或账号')}${check('only','只看异常',only)}</div>`;
     }
     get('list').innerHTML = (result.rows.map(historyRow).join('') || empty('没有符合条件的任务', '', link('reset','清空筛选'))) + paging(result.total);
-    footer(sub([current.timed?'平台定时 · 北京时间':'立即发布',declaration(current.baijiahaoAI)].filter(Boolean).join(' · ')), left ? btn('cancel','取消未提交')+
+    footer(sub([platformName(current.platform),current.timed?'平台定时 · 北京时间':'立即发布',declaration(current)].filter(Boolean).join(' · ')), left ? btn('cancel','取消未提交')+
       btn(paused?'resume':'pause',paused?'继续执行':'暂停计划',paused?'button-primary':'button-secondary')
       : primary('new-batch',icon('plus')+'新建发布'));
   }
@@ -656,9 +675,10 @@ window.createStudioController = ({ api, notify, action }) => {
       const updateSize=()=>{
         const n=titleLength(get('title-input').value);
         const counter=get('title-count');
-        const invalid=n<2 || n>TITLE_LIMIT;
+        const limit=tune ? platforms[platform].titleLimit : TITLE_LIMIT;
+        const invalid=n<2 || n>limit;
         counter.classList.toggle('cv-error',invalid && (n>0 || !!id));
-        counter.textContent=n+' / '+TITLE_LIMIT+(invalid && (n>0 || !!id)?' · 发布前请调整':'');
+        counter.textContent=n+' / '+limit+(invalid && (n>0 || !!id)?' · 发布前请调整':'');
       };
       get('title-input').addEventListener('input',updateSize);
       updateSize();
@@ -788,22 +808,24 @@ window.createStudioController = ({ api, notify, action }) => {
   }
   function collectorAccounts() {
     const q = get('collector-search').value.trim().toLowerCase();
-    const profiles = [...accounts.values()].filter(p => [p.name,p.notes,p.id].join(' ').toLowerCase().includes(q));
+    const profiles = [...accounts.values()].filter(p => [platformName(p.platform),p.name,p.notes,p.id].join(' ').toLowerCase().includes(q));
     get('options').innerHTML = profiles.slice(0,100).map(p => btn('collect',
-      logo + esc(p.name) + ' · ' + p.id.slice(0,8), '', attr(p.id))).join('') +
+      logo(p.platform) + esc(p.name) + ' · ' + p.id.slice(0,8), '', attr(p.id))).join('') +
       (profiles.length > 100 ? sub('仅显示前 100 个环境，请输入名称缩小范围。') : !profiles.length ? sub('没有匹配的环境。') : '');
   }
   async function openReport(id) {
     const report = await request('report',Number(id));
+    const name=platformName(report.platform);
     const steps = { navigation:'进入页面', prepare:'准备稿件', submit:'等待平台回执' };
     const stages = {
       'find-schedule':'未找到平台定时入口','open-schedule':'打开平台定时弹窗','set-schedule':'选择定时日期和时间',
       'verify-schedule':'核对平台时间','confirm-schedule':'提交定时任务','schedule-receipt':'等待平台定时回执',
       'existing-draft':'已有稿件保护，未提交', 'cover-required':'此页面要求封面，未提交',
       'check-headings':'正文或标题层级与核对稿不一致', 'fill-title':'填写标题', 'fill-body':'填写正文', 'check-cover':'核对封面模式',
-      'set-ai-declaration':'设置百家号 AI 声明','verify-ai-declaration':'核对百家号 AI 声明',
+      'set-ai-declaration':'设置'+name+' AI 声明','verify-ai-declaration':'核对'+name+' AI 声明',
       'open-cover':'打开封面弹窗','upload-cover':'等待封面上传','check-cover-preview':'等待裁剪预览',
-      'check-cover-confirm':'等待单图确认按钮','confirm-cover':'等待封面回显','check-publish':'核对发布条件'
+      'check-cover-confirm':'等待单图确认按钮','confirm-cover':'等待封面回显','check-publish':'核对发布条件',
+      'open-preview':'打开文章预览','confirm-publish':'确认发布'
     };
     const nav = report.navigation;
     const last = report.actions?.at(-1);
@@ -818,7 +840,7 @@ window.createStudioController = ({ api, notify, action }) => {
     const loadErrors = {
       'not-editor':'已拦截非新建文章页，请检查登录或验证状态', network:'页面连接失败',
       timeout:'等待页面稳定超时', unavailable:'编辑页无法读取', loop:'页面反复刷新或跳转',
-      http:'百家号页面返回异常状态'
+      http:name+'页面返回异常状态'
     };
     const location = report.phase === 'navigation' ? (loadErrors[nav?.outcome] || '新建文章页未完成加载') :
       nav?.interruptedWhilePreparing ? '编辑页再次跳转，已停止提交' :
@@ -832,9 +854,9 @@ window.createStudioController = ({ api, notify, action }) => {
     ].filter(Boolean).join(' · ');
     const field = {empty:'空白',spacing:'仅空白符',placeholder:'占位提示',text:'已有文字',media:'媒体或链接',matches:'与本次稿件相同'};
     const draft = report.draft;
-    openModal('百家号任务诊断', '<div class="qs-full"><strong>' + esc(steps[report.phase]) + ' · ' + esc(location) + '</strong>' +
+    openModal(name+'任务诊断', '<div class="qs-full"><strong>' + esc(steps[report.phase]) + ' · ' + esc(location) + '</strong>' +
       (submission ? sub([submission.redirected && '编辑页已跳转', submission.form==='matched' && '提交时间与排期一致',
-        '未自动重发，请先查看百家号作品记录'].filter(Boolean).join(' · ')) : '') +
+        '未自动重发，请先查看'+name+'作品记录'].filter(Boolean).join(' · ')) : '') +
       (scheduleField ? sub([scheduleField,last.attempt && '第 ' + last.attempt + ' 次选择',last.reason].filter(Boolean).join(' · ')) : '') +
       (report.isolatedEditor ? sub('本次使用独立临时窗口，未读取日常账号的本地草稿。') : '')+
       (report.editorAttempt === 2 ? sub(report.reopenReason === 'load' ?
@@ -874,7 +896,7 @@ window.createStudioController = ({ api, notify, action }) => {
   async function repairCover(id) {
     const plan=await request('coverPlan',{batch,id:Number(id)});
     openModal('补充发布封面',
-      '<div class="qs-full qs-copy"><strong>'+esc(plan.title)+'</strong>'+sub('百家号 · '+plan.profileName+' · '+plan.profileId.slice(0,8))+'</div>'+
+      '<div class="qs-full qs-copy"><strong>'+esc(plan.title)+'</strong>'+sub(platformName(plan.platform)+' · '+plan.profileName+' · '+plan.profileId.slice(0,8))+'</div>'+
       (plan.total>1?'<div class="qs-full">'+check('repair-all','批量补图 · 本批 '+plan.articles.length+' 篇文章，共 '+plan.total+' 条任务',false)+
         sub('按原选文顺序分配。同篇多账号使用同一张图，保留已有封面，跳过其他异常和已提交的任务。')+'</div>':'')+
       '<div class="qs-full" id="qs-repair-cover"></div>'+
@@ -946,7 +968,7 @@ window.createStudioController = ({ api, notify, action }) => {
         if (!record || plans.pending(record)) return;
         openModal('删除发布记录？','<div class="qs-full pv-delete"><strong>'+esc(plans.title(record))+'</strong>'+
           sub('删除后，本机查重、排期和诊断将不再包含此计划。')+
-          sub('保留素材、百家号作品及平台定时。此操作无法撤销。')+'</div>',
+          sub('保留素材、平台作品及定时任务。此操作无法撤销。')+'</div>',
           btn('dismiss','取消')+btn('confirm-delete-history','删除记录','button-danger'),{batch:id});
         break;
       }
@@ -990,17 +1012,17 @@ window.createStudioController = ({ api, notify, action }) => {
         const t=jobRows.get(Number(id));
         openModal('更新本机状态','<div class="qs-full"><strong>'+esc(t.title)+'</strong>'+
           sub(t.profileName+' · '+timing.format(t.scheduledAt).replace('T',' '))+
-          sub('按百家号实际结果标记，仅更新本机记录。')+'</div>',
+          sub('按平台实际结果标记，仅更新本机记录。')+'</div>',
           btn('dismiss','返回')+btn('withdrawn','标记已取消')+primary('published','标记已发布'),{id:t.id,batch:t.batch||batch});
         break;
       }
       case 'published': case 'withdrawn': return changeJob(key,modal.id,modal.batch);
       case 'collector':
         await refresh();
-        openModal('百家号页面采集器',
-          '<div class="qs-full">选择要采集的百家号环境' +
+        openModal('页面采集器',
+          '<div class="qs-full">选择要采集的账号环境' +
           sub('仅采集页面结构与操作，不采集登录凭据或输入内容。') +
-          '</div><input class="qs-full" id="qs-collector-search" type="search" placeholder="搜索环境名称、备注或编号" aria-label="搜索百家号环境"><div class="qs-full" id="qs-options"></div>',
+          '</div><input class="qs-full" id="qs-collector-search" type="search" placeholder="搜索环境名称、备注或编号" aria-label="搜索账号环境"><div class="qs-full" id="qs-options"></div>',
           btn('dismiss','取消'));
         collectorAccounts();
         get('collector-search').focus();
@@ -1103,7 +1125,13 @@ window.createStudioController = ({ api, notify, action }) => {
           if ([...picks.library].join()!==[...picks.article].join()) resetBatch();
           picks.article=new Set(picks.library);
         }
+        if (!accountsFor(platform).length && accounts.size) resetDestination(accounts.values().next().value.platform);
         if (picks.article.size) show('send',1);
+        break;
+      case 'platform':
+        if (step!==1 || platform===id || !Object.hasOwn(platforms,id)) return;
+        resetDestination(id);
+        show('send',1);
         break;
       case 'information': show('send',2); break;
       case 'timeline-clean': case 'timeline': {
@@ -1112,11 +1140,12 @@ window.createStudioController = ({ api, notify, action }) => {
         if (!all.length || !clean && all.some(x=>x.blocked)) return;
         skipped=new Set(clean?all.filter(x=>x.issues.length).map(x=>x.id):[]);
         if (skipped.size===all.length) return;
+        if (!platforms[platform].scheduling) return makePreview();
         await panel.refresh(); show('send',3); break;
       }
       case 'to-step': case 'back': {
         // Back navigation never runs form validation or starts a preview.
-        const next=key==='back'?step-1:Number(id);
+        const next=key==='back'?(step===4 && !platforms[platform].scheduling ? 2 : step-1):Number(id);
         if (mode==='send' && next>=0 && next<step) show('send',next);
         break;
       }
@@ -1151,7 +1180,7 @@ window.createStudioController = ({ api, notify, action }) => {
         break;
       case 'resolve':
         dialog.close();
-        decide('更新本机状态','按百家号实际结果标记，更新状态不会重新提交。',
+        decide('更新本机状态','按平台实际结果标记，更新状态不会重新提交。',
           btn('discard','标记未提交并取消') + primary('acknowledge',jobRows.get(Number(id))?.scheduledAt?'标记已定时':'标记已提交'), id);
         break;
       case 'stop-batch': case 'discard': case 'acknowledge':
@@ -1223,7 +1252,7 @@ window.createStudioController = ({ api, notify, action }) => {
         case 'qs-cover': return selectCovers([...field.files]);
         case 'qs-repair-all': return repairView();
         case 'qs-topics': addTopics = field.checked; break;
-        case 'qs-baijiahao-ai': baijiahaoAI = field.checked; return;
+        case 'qs-'+platform+'-ai': ai = field.checked; return;
         case 'qs-spread': {
           const previous = spread;
           spread = field.value;

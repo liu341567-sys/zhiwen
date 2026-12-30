@@ -20,7 +20,8 @@ class Publisher {
       return {key,mediaId,profileId,profileName,duplicate,previous,sameBatch,repeatToken,title:draft.title,cover:!!draft.cover,
         size,coverId,requiresCover,headingCount:draft.headings.length,scheduledAt,issue,timeKey,locked};
     };
-    return {id,baijiahaoAI:plan.baijiahaoAI,tasks:plan.tasks.map(describe),removed:plan.removed.map(describe)};
+    return {id,platform:plan.platform,baijiahaoAI:plan.baijiahaoAI,toutiaoAI:plan.toutiaoAI,
+      tasks:plan.tasks.map(describe),removed:plan.removed.map(describe)};
   }
 
   confirm(ticket) {
@@ -28,7 +29,9 @@ class Publisher {
     if (this.store.submitted(id)) return id;
     if (!id || this.ticket?.id !== id || this.stopping) throw new Error('请重新核对任务后确认。');
     const plan = this.store.plan(this.ticket.input, this.profiles(),false,approvals);
-    if (plan.baijiahaoAI !== this.ticket.baijiahaoAI) throw new Error('AI 声明已改变，请重新核对。');
+    if (plan.platform !== this.ticket.platform) throw new Error('目标平台已改变，请重新核对。');
+    if (plan.baijiahaoAI !== this.ticket.baijiahaoAI || plan.toutiaoAI !== this.ticket.toutiaoAI)
+      throw new Error('AI 声明已改变，请重新核对。');
     if (JSON.stringify(plan.tasks) !== JSON.stringify(this.ticket.tasks)) throw new Error('分配发生变化，请重新核对。');
     this.store.enqueue(id, plan);
     this.ticket = null;

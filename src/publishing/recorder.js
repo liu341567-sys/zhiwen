@@ -101,11 +101,11 @@ function mountRecorder(inspector, version, nativeWindow) {
       if (day || option) return {el:day || option,role:day?'schedule-day':'schedule-option'};
     }
     const el = node.closest('button,a,[role=button],[role=tab],[role=radio],[role=checkbox],input,textarea,select,[contenteditable],label,' +
-      '.cheetah-tabs-tab,.cheetah-upload-select,.coverUploaderView .container,#bjhNewsCover span,#bjhNewsCover div,[data-testid=publish-btn],[data-testid=schedule-btn],.cheetah-select-selector,.ant-select-selector,' +
+      '.article-cover-add,.byte-tabs-header-title,.publish-btn,.cheetah-tabs-tab,.cheetah-upload-select,.coverUploaderView .container,#bjhNewsCover span,#bjhNewsCover div,[data-testid=publish-btn],[data-testid=schedule-btn],.cheetah-select-selector,.ant-select-selector,' +
       '.editor-component-operator span,.editor-component-operator div');
     if (!el || el.matches('input[type=hidden]')) return null;
     const frame = el.ownerDocument.defaultView.frameElement;
-    const button = node.closest('button,a,[role=button],[data-testid=publish-btn],[data-testid=schedule-btn]');
+    const button = node.closest('button,a,[role=button],.publish-btn,[data-testid=publish-btn],[data-testid=schedule-btn]');
     const action = !button && el.isContentEditable ? '' : inspector.label(button || el);
     let role = 'button';
     if (frame && inspector.trustedFrame(frame)) role = 'body';
@@ -113,16 +113,16 @@ function mountRecorder(inspector, version, nativeWindow) {
     else if (!dialog && /^定时(发布|发文)$/.test(action) && !inspector.dialogs().length &&
       inspector.scheduleButtons().some(opener=>opener.contains(node))) role='schedule-open';
     else if (button?.matches('[data-testid=schedule-btn]') ||
-      /^(?:(确认|立即|定时|确认立即|确认定时|确定定时)?发布|定时发文)$/.test(action) ||
+      /^(?:(预览并|确定|确认|立即|定时|确认立即|确认定时|确定定时)?发布|定时发文)$/.test(action) ||
       (timing && button && /^(确认|确定|提交|完成|确认提交|确定发布|设置定时|确认定时)$/.test(action))) role = 'publish';
     else if (timing && el.matches('input,select,.cheetah-select-selector,.ant-select-selector')) role='schedule-field';
     else if (el.matches('button.cheetah-btn-primary') && inspector.coverConfirmation(el) &&
       el.closest('.cheetah-modal,[role=dialog]')?.querySelector('.cheetah-upload-select,.choose-cover-local-upload')) role = 'cover-confirm';
     else if (/^(确认|确定|完成)$/.test(action)) role = 'confirm';
     else if (el.matches('input[type=file]')) role = 'file';
-    else if (el.matches('input[type=checkbox],label,[role=checkbox]') &&
+    else if (el.matches('input[type=checkbox],input[type=radio],label,[role=checkbox],[role=radio]') &&
       inspector.aiDeclarations().some(c=>c.el===el || el.control===c.el || el.contains(c.el))) role='ai-declaration';
-    else if (el.closest('#bjhNewsCover,.coverUploaderView,.cheetah-upload-select') || /^(单图|三图|无图|选择封面|本地图片|本地上传|正文\/本地上传)$/.test(action)) role = 'cover';
+    else if (el.closest('.article-cover,.article-cover-add,.article-cover-images,#bjhNewsCover,.coverUploaderView,.cheetah-upload-select') || /^(单图|三图|无图|无封面|选择封面|本地图片|本地上传|正文\/本地上传)$/.test(action)) role = 'cover';
     else if (inspector.isTitle(el)) role = 'title';
     else if (el.isContentEditable) role = 'body';
     else if (el.matches('textarea,input:not([type]),input[type=text]')) role = 'input';
@@ -179,7 +179,7 @@ function mountRecorder(inspector, version, nativeWindow) {
     stop();
     const page = inspector.snapshot();
     status.textContent = describePage(page);
-    const report = { schema:'qiye.editor/1', platform:'baijiahao', source:nativeWindow ? 'window' : 'userscript',
+    const report = { schema:'qiye.editor/1', platform:inspector.platform, source:nativeWindow ? 'window' : 'userscript',
       version, endReason, initial, page, actions:steps };
     preview.value = JSON.stringify(report,null,2);
     preview.hidden = footer.hidden = false;
@@ -214,7 +214,7 @@ function mountRecorder(inspector, version, nativeWindow) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'qiye-baijiahao-page-' + Date.now() + '.json';
+    a.download = 'qiye-'+inspector.platform+'-page-' + Date.now() + '.json';
     ui.append(a);
     a.click();
     a.remove();

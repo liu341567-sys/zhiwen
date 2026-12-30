@@ -6,11 +6,16 @@
   const node = typeof module === 'object' && module.exports;
   const { titleLength, TITLE_LIMIT, BODY_LIMIT } = node ? require('../article-metadata') : window.articleMetadata;
   const length = text => /[\uD800-\uDBFF]/.test(text) ? Array.from(text).length : text.length;
+  const platforms = {
+    baijiahao: { name:'百家号', titleLimit:TITLE_LIMIT, declaration:'采用 AI 生成内容', scheduling:true },
+    toutiao: { name:'今日头条', titleLimit:30, declaration:'引用 AI', scheduling:false }
+  };
   function suffix(body,topics) {
     const tags = topics.map(t=>'#'+t+'#').filter(tag=>!body.includes(tag));
     return tags.length ? '\n\n'+tags.join(' ') : '';
   }
-  function inspect(article, {addTopics=false,required=false}={}) {
+  function inspect(article, {addTopics=false,required=false,platform='baijiahao'}={}) {
+    const {titleLimit} = platforms[platform];
     const {title,body,topics=[],cover,coverMissing} = article;
     const titleSize = titleLength(title);
     const hasText = typeof body === 'string';
@@ -19,7 +24,7 @@
     const size = base + extra;
     const issues = [];
     const add = (type,label,warning=false)=>issues.push({type,label,warning});
-    if (titleSize<2 || titleSize>TITLE_LIMIT) add('title','标题需 2–'+TITLE_LIMIT+' 字');
+    if (titleSize<2 || titleSize>titleLimit) add('title','标题需 2–'+titleLimit+' 字');
     if (!base) add('body','正文为空');
     if (size>BODY_LIMIT) add('body',(extra?'正文含话题':'正文')+'超过 40,000 字');
     if (coverMissing) add('cover','封面失效，请重新选择');
@@ -40,7 +45,7 @@
       return {...article,cover:ids[slot] || '',slot:slot<ids.length ? slot : null};
     });
   }
-  const api={length,suffix,inspect,allocate};
+  const api={platforms,length,suffix,inspect,allocate};
   if (node) module.exports=api;
   else window.qiyePreflight=api;
 })();

@@ -7,16 +7,23 @@ const { openCollector, hasCollector, closeCollectors } = require('./collector-wi
 const { Studio } = require('./store');
 const { importWord } = require('./word');
 const { Publisher } = require('./service');
-const { deliverArticle } = require('./baijiahao');
-const { isAccount } = require('./plan');
+const { deliverArticle:baijiahao } = require('./baijiahao');
+const { deliverArticle:toutiao } = require('./toutiao');
+const { isAccount, accountPlatform } = require('./plan');
+const { platforms } = require('./preflight');
+const workers = { baijiahao, toutiao };
 
 function createStudio({ directory, profiles, sessionFor, changed, parent }) {
   const store = new Studio(path.join(directory, 'studio-v2.sqlite'));
   const publisher = new Publisher({
     store, profiles, changed,
     deliver: async (task, operations) => {
+      const profile = profiles().find(p => p.id === task.profileId);
+      if (!profile || !isAccount(profile) || accountPlatform(profile) !== task.platform) {
+        throw new Error('目标平台或账号环境已改变，已停止提交。');
+      }
       const own = await sessionFor(task.profileId);
-      return deliverArticle(own, task, operations);
+      return workers[task.platform](own, task, operations);
     }
   });
 
@@ -24,7 +31,7 @@ function createStudio({ directory, profiles, sessionFor, changed, parent }) {
     list: () => store.list(),
     collect: async id => {
       const profile = profiles().find(p => p.id === id && isAccount(p));
-      if (!profile) throw new Error('请先创建并登录百家号环境。');
+      if (!profile) throw new Error('请先创建并登录可发布文章的环境。');
       const session = await sessionFor(id);
       if (!parent.isDestroyed()) openCollector(parent,session,profile);
     },
@@ -33,8 +40,8 @@ function createStudio({ directory, profiles, sessionFor, changed, parent }) {
     exportReport: async id => {
       const report = store.report(id);
       const result = await dialog.showSaveDialog(parent, {
-        title:'导出百家号任务诊断报告',
-        defaultPath:path.join(app.getPath('downloads'),'qiye-baijiahao-task-' + Date.now() + '.json'),
+        title:'导出'+platforms[report.platform].name+'任务诊断报告',
+        defaultPath:path.join(app.getPath('downloads'),'qiye-'+report.platform+'-task-' + Date.now() + '.json'),
         filters:[{name:'JSON 报告',extensions:['json']}]
       });
       if (result.canceled || !result.filePath) return false;
@@ -43,7 +50,8 @@ function createStudio({ directory, profiles, sessionFor, changed, parent }) {
     },
     accounts: () => {
       const required=store.requiredCovers();
-      return profiles().filter(isAccount).map(({ id, name, notes }) => ({ id,name,notes,requiresCover:required.has(id) }));
+      return profiles().filter(isAccount).map(p => ({ id:p.id,name:p.name,notes:p.notes,
+        platform:accountPlatform(p),requiresCover:required.has(p.id) }));
     },
     read: id => store.read(id),
     word: importWord,

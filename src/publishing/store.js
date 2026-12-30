@@ -21,6 +21,7 @@ function parse(row) {
 // NULL is an older plan whose author never made a declaration choice.
 function readPlatformSettings(row) {
   if (row.baijiahaoAI !== null) row.baijiahaoAI = row.baijiahaoAI === 1;
+  if (row.toutiaoAI !== null) row.toutiaoAI = row.toutiaoAI === 1;
   return row;
 }
 
@@ -78,6 +79,12 @@ class Studio {
       }
       if (!batchColumns.includes('baijiahaoAI')) {
         this.db.exec('ALTER TABLE batches ADD COLUMN baijiahaoAI INTEGER CHECK(baijiahaoAI IN (0,1))');
+      }
+      if (!batchColumns.includes('platform')) {
+        this.db.exec("ALTER TABLE batches ADD COLUMN platform TEXT NOT NULL DEFAULT 'baijiahao' CHECK(platform IN ('baijiahao','toutiao'))");
+      }
+      if (!batchColumns.includes('toutiaoAI')) {
+        this.db.exec('ALTER TABLE batches ADD COLUMN toutiaoAI INTEGER CHECK(toutiaoAI IN (0,1))');
       }
       if (!columns.includes('scheduledAt')) this.db.exec('ALTER TABLE jobs ADD COLUMN scheduledAt INTEGER');
       if (!columns.includes('scheduleCap')) this.db.exec('ALTER TABLE jobs ADD COLUMN scheduleCap INTEGER NOT NULL DEFAULT 0');
@@ -215,8 +222,9 @@ class Studio {
     if (this.submitted(id)) return id;
     const time = Date.now();
     return this.transaction(() => {
-      this.db.prepare('INSERT INTO batches(id,created,name,baijiahaoAI) VALUES(?,?,?,?)')
-        .run(id,time,plan.name || '',plan.baijiahaoAI == null ? null : Number(plan.baijiahaoAI));
+      this.db.prepare('INSERT INTO batches(id,created,name,platform,baijiahaoAI,toutiaoAI) VALUES(?,?,?,?,?,?)')
+        .run(id,time,plan.name || '',plan.platform,plan.baijiahaoAI == null ? null : Number(plan.baijiahaoAI),
+          plan.toutiaoAI == null ? null : Number(plan.toutiaoAI));
       const addDraft = this.db.prepare('INSERT INTO drafts VALUES(?,?,?,?,?)');
       const addHeadings = this.db.prepare('INSERT INTO draft_headings VALUES(?,?,?)');
       const addJob = this.db.prepare('INSERT INTO jobs(batch,mediaId,profileId,profileName,fingerprint,updated,scheduledAt,scheduleCap) VALUES(?,?,?,?,?,?,?,?)');
@@ -240,7 +248,7 @@ class Studio {
   next() {
     // An error belongs to one article. Only work still in flight owns the
     // account. Neither a failed task nor an uncertain click re-enters the queue.
-    const row = this.db.prepare(`SELECT j.*, b.baijiahaoAI,d.title,d.body,h.headings,COALESCE(c.cover,d.cover) AS cover FROM jobs j JOIN batches b ON b.id=j.batch
+    const row = this.db.prepare(`SELECT j.*, b.platform,b.baijiahaoAI,b.toutiaoAI,d.title,d.body,h.headings,COALESCE(c.cover,d.cover) AS cover FROM jobs j JOIN batches b ON b.id=j.batch
       JOIN drafts d ON d.batch=j.batch AND d.mediaId=j.mediaId
       LEFT JOIN draft_headings h ON h.batch=j.batch AND h.mediaId=j.mediaId
       LEFT JOIN job_covers c ON c.job=j.id
@@ -264,7 +272,7 @@ class Studio {
     return JSON.parse(row.report);
   }
   batches() {
-    return this.db.prepare(`SELECT b.id,b.created,b.paused,b.name,b.baijiahaoAI,count(*) AS total,
+    return this.db.prepare(`SELECT b.id,b.created,b.paused,b.name,b.platform,b.baijiahaoAI,b.toutiaoAI,count(*) AS total,
       count(DISTINCT j.profileId) AS accounts,count(DISTINCT j.mediaId) AS articles,
       min(j.scheduledAt) AS firstAt,max(j.scheduledAt) AS lastAt,
       (SELECT title FROM drafts WHERE batch=b.id ORDER BY rowid LIMIT 1) AS firstTitle,
@@ -289,7 +297,7 @@ class Studio {
     return { rows, page:index, total };
   }
   coverSelection(batch,id) {
-    const target = this.db.prepare(`SELECT d.title,j.mediaId,j.profileId,j.profileName,b.paused ${jobSource} JOIN batches b ON b.id=j.batch
+    const target = this.db.prepare(`SELECT d.title,j.mediaId,j.profileId,j.profileName,b.paused,b.platform ${jobSource} JOIN batches b ON b.id=j.batch
       WHERE j.batch=? AND j.id=? AND ${needsCover}`).get(batch,id);
     if (!target) throw new Error('该任务已变化或无需补封面，请刷新发布记录。');
     const jobs = this.db.prepare(`SELECT j.id,j.state,j.profileId,j.mediaId,d.title ${jobSource} WHERE j.batch=? AND

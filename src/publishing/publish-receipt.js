@@ -79,7 +79,7 @@ function isPublish(raw) {
 
 // The request and response must share a Chromium request id in this hidden
 // window after the durable submitting marker. A redirect is never a receipt.
-async function watchReceipt(wc,scheduledAt) {
+async function watchReceipt(wc,scheduledAt, { match=isPublish, acceptPost=()=>true, parse=inspectReceipt }={}) {
   const dev=wc.debugger;
   const requests=new Map();
   const summary={api:'none',form:'unknown'};
@@ -93,7 +93,7 @@ async function watchReceipt(wc,scheduledAt) {
   }
   function accept(item,raw) {
     if (!armed || !item.ok || item.done) return;
-    const result=inspectReceipt(raw,scheduledAt,item.sent);
+    const result=parse(raw,scheduledAt,item.sent);
     if (result.state==='unreadable') return; // Possibly a partial JSONP frame.
     item.done=true;
     item.parts=[];
@@ -119,7 +119,7 @@ async function watchReceipt(wc,scheduledAt) {
     if (method==='Network.requestWillBeSent') {
       if (requests.has(id)) requests.get(id).done=true;
       requests.delete(id);
-      if (data.request.method!=='POST' || !isPublish(data.request.url)) return;
+      if (data.request.method!=='POST' || !match(data.request.url) || !acceptPost(data.request)) return;
       const sent=sentTime(data.request,scheduledAt);
       summary.form=sent;
       summary.api='pending';
@@ -134,7 +134,7 @@ async function watchReceipt(wc,scheduledAt) {
     const item=requests.get(id);
     if (!item || item.done) return;
     if (method==='Network.responseReceived') {
-      item.ok=isPublish(data.response.url) && data.response.status===200;
+      item.ok=match(data.response.url) && data.response.status===200;
       summary.api=item.ok?'reading':'http';
       if (item.ok) append(item);
     } else if (method==='Network.dataReceived' && data.data) {

@@ -2,7 +2,9 @@
 
 // Shared by the background worker, diagnostic window and offline userscript.
 // Keep this factory self-contained: it runs in the editor's isolated world.
-function createInspector(finder) {
+function createInspector(finder, platform='baijiahao') {
+  const toutiao = platform === 'toutiao';
+  const name = toutiao ? '今日头条' : '百家号';
   const visible = el => {
     if (!el?.isConnected || !el.getClientRects().length) return false;
     const style = el.ownerDocument.defaultView.getComputedStyle(el);
@@ -11,8 +13,8 @@ function createInspector(finder) {
   const find = (selector, root = document) => [...root.querySelectorAll(selector)].filter(visible);
   const label = el => el.textContent.replace(/\s/g, '');
   const enabled = el => !el.disabled && !el.readOnly && el.getAttribute('aria-disabled') !== 'true' &&
-    !el.matches('.cheetah-btn-loading,.cheetah-radio-wrapper-disabled');
-  const dialogSelector = '.cheetah-modal,.ant-modal,.modal,[role=alertdialog],[role=dialog],[aria-modal=true],dialog[open]';
+    !el.matches('.cheetah-btn-loading,.cheetah-radio-wrapper-disabled,.byte-btn-loading,.byte-btn-disabled,.byte-radio-disabled');
+  const dialogSelector = '.byte-drawer,.byte-modal,.cheetah-modal,.ant-modal,.modal,[role=alertdialog],[role=dialog],[aria-modal=true],dialog[open]';
   const dialogs = () => find(dialogSelector).filter(el => !el.parentElement?.closest(dialogSelector));
   const needsLogin = () => !!find('iframe[src*="captcha"],.vcode-dialog,.pass-login-pop,.tang-pass-login,input[type=password],.pass-login-form').length ||
     dialogs().some(d => /登录|验证码|安全验证|身份验证|人机验证/.test(d.textContent));
@@ -34,25 +36,29 @@ function createInspector(finder) {
   const trustedFrame = f => f.matches(editorFrame) || !!f.closest(bodyZone);
   const editable = '[contenteditable=true],[contenteditable=""],[contenteditable=plaintext-only]';
   const uniqueOuter = nodes => nodes.filter(node => !nodes.some(other => other !== node && other.contains(node)));
-  const publishButtons = () => find('.editor-component-operator button,button[data-testid=publish-btn],button.cheetah-btn-primary')
+  const publishButtons = () => toutiao ?
+    find('button,[role=button],.publish-btn').filter(el=>!el.closest(excluded + ',[contenteditable=true]') && label(el)==='预览并发布') :
+    find('.editor-component-operator button,button[data-testid=publish-btn],button.cheetah-btn-primary')
     .filter(el => !el.closest(excluded) && /^(立即)?发布$/.test(label(el)));
   const scheduleButtons = () => uniqueOuter(find('button,[role=button],.editor-component-operator :is(a,span,div),[data-testid=schedule-btn]')
     .filter(el=>!el.closest(excluded + ',[contenteditable=true]') && /^定时(发布|发文)$/.test(label(el)) &&
       (el.matches('button,[role=button],[data-testid=schedule-btn]') || !el.querySelector('button,[role=button],span,a,div'))));
-  const coverModes = () => find('label.cheetah-radio-wrapper,#bjhNewsCover [role=radio]')
-    .filter(el => /^(单图|三图|无图|无封面)$/.test(label(el)));
+  const coverModes = () => uniqueOuter(find(toutiao ? 'label.byte-radio,label:has(input[type=radio]),[role=radio]' :
+    'label.cheetah-radio-wrapper,#bjhNewsCover [role=radio]')
+    .filter(el => !el.closest(excluded + ',[contenteditable=true]') && /^(单图|三图|无图|无封面)$/.test(label(el))));
   // Match a checkbox's own name. Nearby choices (source, auto-video and
   // tipping), title/body text and items in a dialog are never candidates.
   function aiDeclarations() {
-    const selector = 'input[type=checkbox],[role=checkbox]';
-    const matches = text => /^采用AI生成内容[?？]?$/i.test((text || '').replace(/\s/g,''));
+    const selector = 'input[type=checkbox],[role=checkbox]' + (toutiao ? ',input[type=radio],[role=radio]' : '');
+    const pattern = toutiao ? /^(引用AI|内容由AI生成|作品含AI生成内容|采用AI生成内容)[?？]?$/i : /^采用AI生成内容[?？]?$/i;
+    const matches = text => pattern.test((text || '').replace(/\s/g,''));
     const found = [];
     for (const el of document.querySelectorAll(selector)) {
       if (el.closest(excluded + ',[contenteditable]:not([contenteditable=false]),[inert]') ||
           el.parentElement?.closest('[hidden],[aria-hidden=true]') ||
           el.querySelector(selector)) continue;
-      const native = el.matches('input[type=checkbox]');
-      const wrapper = el.closest('label,.cheetah-checkbox-wrapper,.ant-checkbox-wrapper');
+      const native = el.matches('input');
+      const wrapper = el.closest('label,.byte-checkbox,.byte-radio,.cheetah-checkbox-wrapper,.ant-checkbox-wrapper');
       const names = [...(el.labels || [])];
       if (wrapper && !names.includes(wrapper) && !wrapper.matches('label[for]')) names.push(wrapper);
       if (!wrapper && !names.length && el.parentElement?.matches('span,div') &&
@@ -67,9 +73,13 @@ function createInspector(finder) {
       const aria = el.getAttribute('aria-checked');
       const checked = native ? (el.indeterminate ? null : el.checked) :
         aria==='true' ? true : aria==='false' ? false : null;
-      const disabled = !enabled(el) || !!el.closest(':disabled,[aria-disabled=true],.cheetah-checkbox-disabled,' +
+      const disabled = !enabled(el) || !!el.closest(':disabled,[aria-disabled=true],.byte-checkbox-disabled,.byte-radio-disabled,.cheetah-checkbox-disabled,' +
         '.ant-checkbox-disabled,.cheetah-checkbox-wrapper-disabled,.ant-checkbox-wrapper-disabled');
-      found.push({el,checked,disabled});
+      // Byte's hidden native input is sometimes controlled by a click
+      // handler on its label. Use only its own label, never the group.
+      const target = toutiao && wrapper?.matches('label.byte-checkbox,label.byte-radio') &&
+        wrapper.control===el && visible(wrapper) ? wrapper : el;
+      found.push({el,target,checked,disabled});
     }
     return found;
   }
@@ -147,13 +157,14 @@ function createInspector(finder) {
     'missing-title': '未识别文章标题框', 'ambiguous-title': '存在多个标题框，无法安全选择',
     'missing-body': '未识别正文编辑区', 'ambiguous-body': '存在多个正文编辑区，无法安全选择',
     'inaccessible-frame': '正文框架暂时不可读取', ready: '已定位标题和正文',
-    login: '请在对应环境完成百家号登录或验证', 'not-editor': '未进入百家号的新建文章页'
+    login: '请在对应环境完成'+name+'登录或验证', 'not-editor': '未进入'+name+'的新建文章页'
   };
 
   // Never put arbitrary attributes, URLs, text, form values or class tokens in
   // a report. Finder only gets a fixed dictionary of public UI identifiers.
   const classes = new Set(('input-box edui-editor edui-editor-iframeholder news-editor-pc view title-input titleInput ' +
     'article-title article-editor client_components_titleInput client_pages_edit_components_titleInput ' +
+    'article-cover article-cover-add article-cover-images byte-radio byte-checkbox byte-drawer byte-modal byte-tabs-header-title publish-btn ' +
     'ProseMirror public-DraftEditor-content FeEditorApp editor-component-operator cheetah-btn cheetah-btn-primary ' +
     'cheetah-radio-wrapper cheetah-checkbox-wrapper cheetah-checkbox cheetah-modal cheetah-modal-footer cheetah-tabs-tab cheetah-upload-select coverUploaderView ' +
     'choose-cover-local-upload cheetah-select cheetah-picker cheetah-select-selection-item cheetah-select-selector ' +
@@ -189,7 +200,9 @@ function createInspector(finder) {
       titleContainer: !!el.closest(titleZone), enabled: enabled(el)
     };
   }
-  const inEditor = () => location.origin === 'https://baijiahao.baidu.com' && location.pathname === '/builder/rc/edit' &&
+  const inEditor = () => toutiao ?
+    location.origin === 'https://mp.toutiao.com' && /^\/profile_v4\/graphic\/publish\/?$/.test(location.pathname) :
+    location.origin === 'https://baijiahao.baidu.com' && location.pathname === '/builder/rc/edit' &&
     new URLSearchParams(location.search).get('type') === 'news';
   const accessible = () => inEditor() && !needsLogin();
   function snapshot() {
@@ -204,6 +217,17 @@ function createInspector(finder) {
       .filter(n=>timeControls.length && !n.closest(sensitive));
     const modes = coverModes();
     const declarations = aiDeclarations();
+    const extra = [];
+    if (toutiao) {
+      for (const el of find('.article-cover-add,.byte-tabs-header-title,[role=tab],button')) {
+        if (el.closest(sensitive+', [contenteditable=true]')) continue;
+        const type = el.matches('.article-cover-add') ? 'cover-open' :
+          /^(上传图片|本地上传)$/.test(label(el)) ? 'cover-tab' :
+          label(el)==='确认发布' ? 'publish-confirm' : null;
+        if (type) extra.push(describe(el,type));
+        if (extra.length>=8) break;
+      }
+    }
     const candidates = [...titles,...bodies,...actionButtons,...modes];
     const unknown = find(titleField).filter(el => !el.closest(excluded) && !candidates.includes(el));
     const frameList = frames();
@@ -217,17 +241,17 @@ function createInspector(finder) {
       scheduleMenus:describeSet(popup,'schedule-menu'),
       fields: { title:titles.length === 1 ? fieldState(titles[0]) : null,
         body:bodies.length === 1 ? fieldState(bodies[0]) : null },
-      coverPanel: !!document.querySelector('#bjhNewsCover'), coverModes: modes.map(label).slice(0,6),
-      coverConfirmations: dialogs().flatMap(d=>find('button.cheetah-btn-primary',d))
+      coverPanel: !!document.querySelector(toutiao?'.article-cover,.article-cover-add,.article-cover-images':'#bjhNewsCover'), coverModes: modes.map(label).slice(0,6),
+      coverConfirmations: dialogs().flatMap(d=>find(toutiao?'button':'button.cheetah-btn-primary',d))
         .map(coverConfirmation).filter(Boolean).slice(0,6),
       frames: frameList.slice(0,8).map(f => ({ selector:selector(f), recognized:trustedFrame(f),
         accessible: !!f.contentDocument, bodyEditable: !!f.contentDocument?.body?.isContentEditable })),
       controls: [...describeSet(titles,'title'), ...describeSet(bodies,'body'), ...describeSet(actionButtons,'publish'),
         ...describeSet(timers,'schedule'), ...describeSet(modes,'cover-mode'),
-        ...describeSet(declarations.map(d=>d.el),'ai-declaration'), ...describeSet(unknown,'unmatched')]
+        ...describeSet(declarations.map(d=>d.el),'ai-declaration'), ...extra, ...describeSet(unknown,'unmatched')]
     };
   }
-  return { locate, reasons, snapshot, inEditor, accessible, needsLogin, visible, enabled, label, find, dialogs, frames,
+  return { platform, locate, reasons, snapshot, inEditor, accessible, needsLogin, visible, enabled, label, find, dialogs, frames,
     publishButtons, scheduleButtons, aiDeclarations, dialogSelector, coverModes, coverConfirmation, fieldState, emptyField, promptLike, describe, sensitive, titleZone, isTitle, trustedFrame };
 }
 module.exports = { createInspector };

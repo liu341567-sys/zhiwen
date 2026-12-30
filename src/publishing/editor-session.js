@@ -1,6 +1,7 @@
 'use strict';
 
-const { EDITOR_URL } = require('./plan');
+const { editors } = require('./plan');
+const { platforms } = require('./preflight');
 
 // The publisher drains one article at a time. Bound Chromium's partition
 // count by account, not by article. No persistent browser is ever cleared.
@@ -14,7 +15,8 @@ async function reset(s) {
   await s.clearAuthCache();
 }
 
-async function inEmptyEditor(account, profileId, signal, action) {
+async function inEmptyEditor(account, profileId, signal, action, platform = 'baijiahao') {
+  const { url } = editors[platform];
   signal.throwIfAborted();
   const { session } = require('electron');
   const scratch = session.fromPartition(partition(profileId), {cache:false});
@@ -35,16 +37,16 @@ async function inEmptyEditor(account, profileId, signal, action) {
     // not copy browser storage, sessionStorage, service workers or caches.
     // Cookies never leave the main process or flow back to the account.
     try {
-      for (const c of await account.cookies.get({url:EDITOR_URL})) {
+      for (const c of await account.cookies.get({url})) {
         await scratch.cookies.set({
-          url:EDITOR_URL,name:c.name,value:c.value,path:c.path,secure:c.secure,
+          url,name:c.name,value:c.value,path:c.path,secure:c.secure,
           httpOnly:c.httpOnly,sameSite:c.sameSite,
           ...(!c.hostOnly && {domain:c.domain}),
           ...(!c.session && {expirationDate:c.expirationDate})
         });
       }
     } catch {
-      throw new Error('独立发布窗口无法同步百家号登录状态，请在原环境检查登录。');
+      throw new Error('独立发布窗口无法同步' + platforms[platform].name + '登录状态，请在原环境检查登录。');
     }
     signal.throwIfAborted();
     return await action(scratch);

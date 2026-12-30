@@ -1,7 +1,7 @@
 'use strict';
 
 const { ORIGIN } = require('./plan');
-const { inspectorCode } = require('./page-scripts');
+const { inspectorCode:defaultInspector } = require('./page-scripts');
 
 function isNewArticle(raw) {
   try {
@@ -34,7 +34,8 @@ function probe(inspector, url) {
 // A renderer-initiated reload can reject loadURL with ERR_ABORTED even while
 // the replacement document is loading. Only a successful main-frame commit,
 // finish and stable editor in that very document can release the writer.
-function waitForEditor(wc, entry, run, signal, navigation) {
+function waitForEditor(wc, entry, run, signal, navigation, { isNewArticle:allowed=isNewArticle,
+  inspectorCode=defaultInspector, name='百家号' }={}) {
   const started = Date.now();
   Object.assign(navigation, { outcome:'loading', redirects:0, reloads:0, httpStatus:null,
     lastNetError:null, loadMs:null, editorReadyMs:null });
@@ -61,7 +62,7 @@ function waitForEditor(wc, entry, run, signal, navigation) {
     const blocked = () => end('not-editor','未进入新建文章页，请在对应环境检查登录或验证状态。');
     function timeout() {
       if (finished && lastMissing) return end('missing-fields',lastMissing + '，请在发布记录查看诊断报告。');
-      end('timeout','等待百家号新建文章页加载超时。');
+      end('timeout','等待'+name+'新建文章页加载超时。');
     }
     function failure(code) {
       if (done) return;
@@ -69,7 +70,7 @@ function waitForEditor(wc, entry, run, signal, navigation) {
       // Never treat an abort as success. A replacement must independently
       // pass all checks within the same deadline.
       if (code === -3) return;
-      end('network','无法打开百家号编辑器，请检查登录状态和网络。');
+      end('network','无法打开'+name+'编辑器，请检查登录状态和网络。');
     }
     function changed() {
       clearTimeout(poll);
@@ -79,7 +80,7 @@ function waitForEditor(wc, entry, run, signal, navigation) {
     async function inspect(ticket, installed = false) {
       if (done || ticket !== sequence || !finished) return;
       const url = wc.getURL();
-      if (!isNewArticle(url)) return blocked();
+      if (!allowed(url)) return blocked();
       if (!wc.isLoadingMainFrame()) {
         let state;
         try {
@@ -90,12 +91,12 @@ function waitForEditor(wc, entry, run, signal, navigation) {
           state = await run(code);
           installed = true;
         } catch {
-          if (!done && ticket === sequence) end('unavailable','无法读取百家号新建文章页。');
+          if (!done && ticket === sequence) end('unavailable','无法读取'+name+'新建文章页。');
           return;
         }
         if (done || ticket !== sequence) return;
         if (wc.getURL() === url && !wc.isLoadingMainFrame()) {
-          if (state?.reason === 'login') return end('login','请在此环境完成百家号登录或平台验证后重试。');
+          if (state?.reason === 'login') return end('login','请在此环境完成'+name+'登录或平台验证后重试。');
           if (state?.reason === 'ready') {
             navigation.editorReadyMs = Date.now() - started;
             return end('ready',null,url);
@@ -106,7 +107,7 @@ function waitForEditor(wc, entry, run, signal, navigation) {
       poll = setTimeout(() => inspect(ticket,installed), 160);
     }
     function protect(event) {
-      if (event.isMainFrame && !isNewArticle(event.url)) {
+      if (event.isMainFrame && !allowed(event.url)) {
         event.preventDefault();
         blocked();
       }
@@ -122,22 +123,22 @@ function waitForEditor(wc, entry, run, signal, navigation) {
       if (lastURL === event.url) navigation.reloads++;
       else if (lastURL) navigation.redirects++;
       lastURL = event.url;
-      if (!isNewArticle(event.url)) return blocked();
+      if (!allowed(event.url)) return blocked();
       committed = finished = false;
       navigation.httpStatus = null;
       changed();
     });
     listen('did-navigate', (_event,url,status) => {
-      if (!isNewArticle(url)) return blocked();
+      if (!allowed(url)) return blocked();
       lastURL = url;
       navigation.httpStatus = status;
-      if (status < 200 || status >= 300) return end('http','百家号新建文章页返回异常状态，请检查账号和网络。');
+      if (status < 200 || status >= 300) return end('http',name+'新建文章页返回异常状态，请检查账号和网络。');
       committed = true;
     });
     listen('did-navigate-in-page', (_event,url,main) => {
       if (!main || url === lastURL) return;
       navigation.redirects++;
-      if (!isNewArticle(url)) return blocked();
+      if (!allowed(url)) return blocked();
       lastURL = url;
       changed();
       if (finished) inspect(sequence);
@@ -154,7 +155,7 @@ function waitForEditor(wc, entry, run, signal, navigation) {
       navigation.loadMs = Date.now() - started;
       inspect(sequence);
     });
-    listen('render-process-gone', () => end('unavailable','百家号编辑页已意外关闭。'));
+    listen('render-process-gone', () => end('unavailable',name+'编辑页已意外关闭。'));
     if (signal.aborted) return cancel();
     signal.addEventListener('abort', cancel, { once:true });
     deadline = setTimeout(timeout, 35000);

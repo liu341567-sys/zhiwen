@@ -1,17 +1,19 @@
-# 百家号文章页采集器
+# 百家号与今日头条文章页采集器
 
 如果栖页提示找不到文章编辑器，先保留原来的任务。采集器能记录标题框、正文区、封面控件和发布按钮的结构。无需输入真实稿件，也无需点击发布。
 
 ## 在栖页里采集
 
-1. 打开「发布 → 发布记录」，点击对应计划的「详情」，在出错的一行点「更多 → 采集页面」。也可以点「发布 → 页面采集器」，搜索并选择出错的百家号环境。
+1. 打开「发布 → 发布记录」，点击对应计划的「详情」，在出错的一行点「更多 → 采集页面」。也可以点「发布 → 页面采集器」，搜索并选择出错的百家号或头条号环境。
 2. 栖页会用这个环境的登录状态单独打开一个新建文章页。等页面加载完成。如果遇到登录或验证，请关闭采集窗口，回「环境」完成登录或验证后再打开。
 3. 只想看定位结果时，点右上角「生成报告」。想记录操作顺序时，点「开始记录」，依次点击标题框、正文区和「选择封面」入口，然后点「停止并预览」。面板挡住控件时可以点「收起」。某个控件找不到就跳过，页面仍能生成报告。
 4. 核对预览，点「导出 JSON」或「复制报告」。可将 JSON 和你看到的报错一起发给排查人员，无需附上账号信息或原稿。退出采集窗口前请导出，关闭窗口或刷新会丢失本次手动记录。
 
+**今日头条**　先点「生成报告」即可检查标题框、正文、单图和「引用 AI」等控件。排查封面时可记录从「添加封面」到「上传图片」的操作，保持上传区打开再导出。采集器会拦截「预览并发布」和「确认发布」。页面报告文件名前缀为 `qiye-toutiao-page-`，后台任务报告为 `qiye-toutiao-task-`。
+
 **采集定时弹窗**　从 0.3.45 开始，点「开始记录」，再点编辑页的「定时发布」。弹窗打开后选择日期、小时和分钟，保持弹窗打开，点采集器的「停止并预览」导出 JSON。无需点弹窗里的确认按钮。若弹窗始终没有出现，也可直接导出当时的报告。
 
-**不要在采集时试发。** 采集器不会创建发布任务。栖页采集窗口会拦截已知发布按钮和发布接口，但页面仍会连接百家号，平台可能自动保存输入。不要在同一账号执行发布时编辑或修改草稿。「结果未知」不影响后续任务，栖页也不会自动重发。
+**不要在采集时试发。** 采集器不会创建发布任务。栖页采集窗口会拦截已知发布按钮和发布接口，但页面仍会连接平台，平台可能自动保存输入。不要在同一账号执行发布时编辑或修改草稿。「结果未知」不影响后续任务，栖页也不会自动重发。
 
 ## 失败任务的报告
 
@@ -23,21 +25,21 @@
 
 - `network`、`http`、`timeout` 分别表示连接失败、HTTP 状态异常和等待超时。部分短暂故障可在写入前另开窗口一次。加载中断时的网络错误码 `-3` 表示请求被取消，如果后续页面已正常就绪，不必单独处理这个错误码。
 - `not-editor`、`login` 和 `loop` 分别表示未进入允许的新建页、需要登录或验证、页面反复跳转。请在对应环境检查账号状态。若为 `missing-fields`，页面已加载，仍未找到可用编辑区，可在原计划点「更多 → 采集页面」。
-- `interruptedWhilePreparing` 表示准备稿件时发生跳转。此时不自动重发，建议检查百家号是否已保存草稿。
+- `interruptedWhilePreparing` 表示准备稿件时发生跳转。此时不自动重发，建议检查平台是否已保存草稿。
 
 从 0.3.41 开始，任务报告可标出触发保护的字段。旧报告不会补写这些字段。请先读 `actions` 的最后一步，`page.match` 为 `ready` 只说明标题框和正文区都找到了。
 
 - `existing-draft` 表示页面存在其他内容或不能确定为空。0.3.46 起，发布时使用独立临时窗口。写入前发现其他内容会自动另开一个临时窗口，最多一次。若两个窗口仍有旧内容，请先保留原稿。可先导出诊断，再在百家号保存草稿并退出编辑后重试。写入后发现冲突时会停止。
 - `isolatedEditor` 为 `true` 表示使用了临时发布窗口。`draft.coverIndicators` 只说明检测到了图片、加载中的图片或背景图，不能据此确定是平台恢复的封面，报告不包含图片地址。
 - `cover-required` 表示该页面要求封面。若标题和正文都为 `empty` 且 `draft.cover` 为 `false`，编辑页在检查时已是空白。到「发布记录 → 详情」点「补封面」，选图并确认，即可继续原任务。0.3.41 已保存相应诊断的未提交任务也支持补图。批次已暂停时还需点「继续执行」。
-- `check-headings` 表示百家号编辑器中的正文或标题层级与本次稿件不一致。先检查「核对任务 → 看全文」中的层级和百家号实际支持的标题格式，核对平台作品记录后再处理。
-- `set-ai-declaration` 和 `verify-ai-declaration` 分别表示设置和核对百家号的「采用 AI 生成内容」。如果此处出错，可以在采集器中定位「创作声明」，开始记录后操作这一个复选框，停止记录并导出报告，无需发布。内置采集器从 0.3.53 起用 `ai-declaration` 标记识别到的控件，不导出复选框的值或周围文案。
+- `check-headings` 表示编辑器中的正文或标题层级与本次稿件不一致。先检查「核对任务 → 看全文」中的层级和平台实际支持的标题格式，核对平台作品记录后再处理。
+- `set-ai-declaration` 和 `verify-ai-declaration` 分别表示设置和核对百家号的「采用 AI 生成内容」或今日头条的「引用 AI」。如果此处出错，可以在采集器中定位「创作声明」，开始记录后操作这一个复选框，停止记录并导出报告，无需发布。内置采集器从 0.3.53 起用 `ai-declaration` 标记识别到的控件，不导出复选框的值或周围文案。
 - `click-publish` 或 `confirm-publish` 表示脚本已进入提交阶段。回执不明时，请先核实平台的作品记录。
 - 从 0.3.52 起，即使提交后已离开编辑页，报告也尽量保留提交前的步骤。此时请同时查看 `phase` 与 `submission`，不要根据最后一条准备步骤或 `not-editor` 判断是否已提交。
 
 升级后未完成批次保持暂停。确认稿件未提交并处理问题后，才对「未提交」任务选择「重试」。批次已暂停时还需要点「继续执行」，这会恢复本批其他可执行任务。
 
-## 独立脚本
+## 百家号独立脚本
 
 使用其他 Chromium 浏览器时，可[下载独立脚本 Qiye-Baijiahao-Collector.user.js](https://raw.githubusercontent.com/liu341567-sys/zhiwen/v0.3.45/userscripts/0.3.45/Qiye-Baijiahao-Collector.user.js)。在支持用户脚本的管理器（例如 Tampermonkey）中导入此文件，或新建脚本后用该文件全文替换模板并保存。打开或刷新[百家号文章编辑页](https://baijiahao.baidu.com/builder/rc/edit?type=news)，按上文第 3、4 步操作。结束后可停用脚本。
 
@@ -47,6 +49,7 @@
 
 | 字段 | 用途 |
 | --- | --- |
+| `platform` | `baijiahao` 为百家号，`toutiao` 为今日头条。头条请使用内置采集器。 |
 | `source` | `worker` 是失败时的后台记录，`window` 是栖页手动采集，`userscript` 是独立脚本 |
 | `page.match` | `ready` 仅表示已定位标题和正文。`missing-title` 和 `missing-body` 表示对应控件缺失。`ambiguous-*` 表示候选过多。`inaccessible-frame` 表示正文框架不可访问。`login` 表示需要登录或验证 |
 | `page.scheduleEntries`、`page.scheduleControls`、`page.scheduleMenus` | 定时入口、弹窗控件、当前可见的日期或时间下拉菜单。只记录结构，方便核对脚本定位 |
@@ -69,4 +72,5 @@
 
 - 使用 [@medv/finder 4.0.2](https://github.com/antonmedv/finder) 生成 CSS 定位符，内置 [MIT 许可](../src/publishing/vendor/finder.LICENSE.txt)。仅允许已知的标签和控件标识，生成后复核唯一性。记录面板、过滤规则和栖页任务对接在本仓库维护。
 - 对照 [MatrixMedia](https://github.com/hanliang97/MatrixMedia/blob/0dcf3991046365e90f7f5b7610e5c860f0fcc274/src/main/services/upLoad/bjhArticle.js)、[cose](https://github.com/doocs/cose/blob/5d8992476aaac06ee0da2c9cf94468e5403cf017/packages/core/src/platforms/baijiahao.js) 和 [QianFan-Sync](https://github.com/DevilJie/QianFan-Sync/blob/cec7d48af2fdd4e93451f500a9e7dfb3e6a55768/backend/impl/baijiahao/platform.py) 公开的页面结构线索。百家号可能按账号提供不同界面。
+- 今日头条文章控件与正式提交标志参考 [PostBot](https://github.com/gitcoffee-os/postbot/blob/4796ca9ab5f58036a2870b01b2f1fa36a7153900/src/media/publisher/platform/article/toutiao.publisher.ts)、[公开编辑页测试样例](https://github.com/LiChangZheng10086/doyin_ai_video/blob/5be2f1a3b048fe6325ef17541b623f453aa7ab7b/src/lib/fixtures/toutiao-publish-page.html) 和 [media-publisher](https://github.com/xdh5/media-publisher/blob/132ac855b3eb28d2cc38908a355070b9f42a3b05/src/main/services/upLoad/ttApiResponses.js) 的页面与回执信息。栖页只操作平台页面，未接入外部发布服务。
 - 运行 `npm run export:collector` 可在 `dist` 生成包含本地依赖及许可的独立脚本。`npm run test:studio` 使用模拟页面和临时环境测试发文、失败诊断、导出和脱敏。

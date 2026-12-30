@@ -11,9 +11,10 @@ const { mountRecorder } = require('./recorder');
 const vendor = name => fs.readFileSync(path.join(__dirname,'vendor',name),'utf8');
 const library = '/* @medv/finder 4.0.2\n' + vendor('finder.LICENSE.txt') + '\n*/\n' +
   vendor('finder.mjs').replace(/^export function /gm,'function ');
-const inspectorCode = '(() => {\n' + library + '\nreturn (' + createInspector + ')(finder);\n})()';
-function recorderCode(nativeWindow) {
-  return '(() => {\n"use strict";\nconst inspect = ' + inspectorCode + ';\nreturn (' +
+const inspectorFor = platform => '(() => {\n' + library + '\nreturn (' + createInspector + ')(finder,' + JSON.stringify(platform) + ');\n})()';
+const inspectorCode = inspectorFor('baijiahao');
+function recorderCode(nativeWindow,platform='baijiahao') {
+  return '(() => {\n"use strict";\nconst inspect = ' + inspectorFor(platform) + ';\nreturn (' +
     mountRecorder + ')(inspect,' + JSON.stringify(version) + ',' + Boolean(nativeWindow) + ');\n})();\n';
 }
 function userScript() {
@@ -29,4 +30,4 @@ function userScript() {
 // ==/UserScript==
 ` + recorderCode(false);
 }
-module.exports = { inspectorCode, recorderCode, userScript };
+module.exports = { inspectorFor, inspectorCode, recorderCode, userScript };

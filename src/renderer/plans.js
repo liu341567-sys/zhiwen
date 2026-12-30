@@ -102,15 +102,15 @@ window.createPlanViews = ui => {
       (pending(b)?' disabled title="请先等待完成或取消未提交任务"':' title="删除本机记录"'));
   }
   function history(batches,only,match) {
-    const visible=batches.filter(b=>(!only||b.blocked+b.uncertain)&&match(title(b),b.id));
+    const visible=batches.filter(b=>(!only||b.blocked+b.uncertain)&&match(title(b),b.id,ui.platformName(b.platform)));
     get('head').innerHTML='';
     if(get('filters').dataset.history!=='plans') {
       get('filters').dataset.history='plans';
-      get('filters').innerHTML='<div class="qs-row qs-tools pv-tools">'+search('搜索计划名称或编号')+
+      get('filters').innerHTML='<div class="qs-row qs-tools pv-tools">'+search('搜索计划名称、平台或编号')+
         check('only','只看异常',only)+primary('new-batch',icon('plus')+'新建发布')+'</div>';
     }
     paginate(visible,b=>{
-      const info=[date(b.created), b.timed?'平台定时':'立即发布',b.articles+' 篇文章',b.accounts+' 个账号'];
+      const info=[ui.platformName(b.platform),date(b.created), b.timed?'平台定时':'立即发布',b.articles+' 篇文章',b.accounts+' 个账号'];
       return `<div class="qs-entry pv-record">
         <button type="button" data-do="pv-more" ${attr(b.id)} class="pv-detail" title="查看计划 · ${esc(b.id)}">
           ${badge(b.timed?'calendar':'article')}<span class="qs-copy"><span class="qs-name">${esc(title(b))}</span>
