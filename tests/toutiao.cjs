@@ -41,17 +41,36 @@ const editor=`<!doctype html><meta charset="utf-8">
   const add=document.querySelector('.article-cover-add'),quote=document.getElementById('quote');
   const endpoint='/mp/agw/article/publish?source=mp&type=article';
   const send=values=>fetch(endpoint,{method:'POST',body:new URLSearchParams(values)});
-  let pasted=false,cover='',src='';
+  let pastes=0,cover='',src='';
+  if (window.test==='strict') document.body.insertAdjacentHTML('afterbegin',
+    '<div class="syl-editor-toolbar"><div class="syl-toolbar-tool header static">'+
+    '<button class="syl-toolbar-button">标题</button></div></div>');
   if (window.test==='existing') body.textContent='PRIVATE_OLDER';
   if (window.test==='login') document.body.insertAdjacentHTML('beforeend','<input type="password">');
   if (window.test==='locked') quote.disabled=true;
   if (window.test==='label') quote.parentElement.onclick=e=>{e.preventDefault();quote.checked=!quote.checked;};
   if (window.test==='uncheck') quote.checked=true;
+  if (window.test==='late') quote.onchange=()=>{body.lastElementChild.textContent+='改';};
   body.onpaste=e=>{
     e.preventDefault();
-    pasted=true;
+    pastes++;
     body.innerHTML=e.clipboardData.getData('text/html');
     if (window.test==='flatten') body.innerHTML=body.innerHTML.replaceAll('h2>','p>');
+    if (window.test==='strict') body.innerHTML=body.innerHTML.replaceAll(/h[2-6]>/g,'p>');
+    if (window.test==='native') {
+      // Asynchronous normalization removes blank spacer blocks and uses one
+      // section style. During the transaction only plain text is visible.
+      const html=body.innerHTML.replaceAll('<p><br></p>','')
+        .replaceAll(/<h[1-6]>/g,'<h1 class="pgc-h-forward-slash"><span>')
+        .replaceAll(/<[/]h[1-6]>/g,'</span></h1>');
+      body.textContent=body.textContent;
+      setTimeout(()=>{body.innerHTML='<div>'+html+'</div>';},720);
+    }
+    if (window.test==='mutated') body.lastElementChild.textContent+='改';
+    if (window.test==='missing'||window.test==='plainloss') body.lastElementChild.remove();
+    if (window.test==='level') body.innerHTML=body.innerHTML.replaceAll('h2>','h5>');
+    if (window.test==='moved') body.innerHTML=body.innerHTML.replaceAll('p>','h1>').replaceAll('h2>','p>');
+    if (window.test==='media') body.insertAdjacentHTML('beforeend','<img alt="PRIVATE_EXTRA">');
   };
   add.onclick=()=>{
     const drawer=document.createElement('div');
@@ -76,7 +95,8 @@ const editor=`<!doctype html><meta charset="utf-8">
     confirm.className='publish-btn';confirm.innerText='确认发布';document.body.append(confirm);
     confirm.onclick=async()=>{
       const current={title:field.value,body:body.textContent,heading:body.firstElementChild.tagName,
-        cover,pasted,ai:quote.checked,first:document.getElementById('origin').checked,
+        levels:[...body.querySelectorAll('h1,h2,h3,h4,h5,h6')].map(el=>el.tagName),
+        cover,pastes,ai:quote.checked,first:document.getElementById('origin').checked,
         noCover:document.querySelectorAll('.byte-radio input')[1].checked,
         cookie:document.cookie,prior:localStorage.getItem('prior')};
       localStorage.setItem('prior','should disappear');
@@ -148,6 +168,7 @@ async function run(){
     await page.check('#qs-page');
     await press('information');
     assert.match(await page.locator('#qs-head').innerText(),/2–30/);
+    assert.match(await page.locator('#qs-head').innerText(),/头条可能统一小标题样式/);
     await press('tune');
     await page.fill('#qs-title-input','长'.repeat(31));
     assert.match(await page.locator('#qs-title-count').innerText(),/31 \/ 30.*调整/);
@@ -162,6 +183,7 @@ async function run(){
     await press('information');
     assert.equal(await page.isChecked('#qs-baijiahao-ai'),false);
     assert.match(await page.locator('#qs-head').innerText(),/2–64/);
+    assert.doesNotMatch(await page.locator('#qs-head').innerText(),/头条可能统一小标题样式/);
     await press('back');
     await press('platform','toutiao');
     await page.check('#qs-page');
@@ -190,7 +212,7 @@ async function run(){
       assert.equal(post.title,rows[i].title);
       assert.equal(post.body,'一段旅程PRIVATE_BODY <示例>');
       assert.equal(post.heading,'H2');
-      assert.equal(post.pasted,true);
+      assert.equal(post.pastes,1);
       assert.equal(post.ai,true);
       assert.equal(post.first,false);
       assert.equal(post.cover,'image/jpeg');
@@ -199,22 +221,62 @@ async function run(){
     }
 
     assert.match(await page.locator('.pv-record').first().innerText(),/今日头条/);
+    const sections={kind:'article',body:'第一个小标题\nPRIVATE_A\n\n第二个小标题\nPRIVATE_B\n末节\nPRIVATE_C',
+      headings:[{line:0,level:2},{line:3,level:3},{line:5,level:6}]};
+    const mismatches={flatten:'missing-heading',moved:'missing-heading',mutated:'text',missing:'count',
+      level:'level',media:'media',plainloss:'count',late:'text'};
     for (const [name,expected] of [['existing','blocked'],['login','blocked'],['locked','blocked'],
-      ['flatten','blocked'],['lost','verify'],['uncheck','submitted'],['label','submitted'],['plain','submitted']]) {
+      ...Object.keys(mismatches).map(key=>[key,'blocked']),['native','submitted'],['strict','submitted'],
+      ['lost','verify'],['uncheck','submitted'],['label','submitted'],['plain','submitted']]) {
       await app.evaluate((_,value)=>{globalThis.scenario.name=value;},name);
-      const content=name==='plain' ? {kind:'article',body:'普通段落\n\nPRIVATE_BODY'} : articles[0];
+      const content=['native','strict'].includes(name) ? sections :
+        name.startsWith('plain') ? {kind:'article',body:'普通段落\n\nPRIVATE_BODY'} : articles[0];
       const [id]=await studio('save',[{...content,title:'PRIVATE_'+name}]);
       const {id:batch}=await studio('preview',{articles:[{id,revision:1}],accounts:[tt[0].id],mode:'round',toutiaoAI:name!=='uncheck'});
-      const before=(await current()).posts.length;
+      const before=await current();
       await studio('confirm',batch);
       const [job]=await finished(batch);
       assert.equal(job.state,expected,JSON.stringify({name,job}));
-      const after=(await current()).posts;
-      assert.equal(after.length,before+(expected==='blocked'?0:1),name);
+      const {posts:after,previews}=await current();
+      assert.equal(after.length,before.posts.length+(expected==='blocked'?0:1),name);
+      assert.equal(previews,before.previews+(expected==='blocked'?0:1),name);
       if (expected!=='submitted') {
         const report=await studio('report',job.id);
         assert.equal(report.platform,'toutiao');
         assert.doesNotMatch(JSON.stringify(report),/PRIVATE_|https?:|pgc_id|PRIVATE_TT/);
+        if (mismatches[name]) {
+          const action=report.actions.at(-1);
+          assert.equal(report.phase,'prepare');
+          assert.equal(action.step,name==='plainloss'?'check-body':'check-headings');
+          assert.equal(action.reason,mismatches[name]);
+          if (name==='mutated') assert.equal(action.block,2);
+          if (name==='missing') assert.equal(action.actualBlocks,1);
+          if (name==='moved') assert.equal(action.actualHeadings,action.expectedHeadings);
+        }
+      }
+      if (content===sections) {
+        assert.equal(after.at(-1).pastes,1);
+        assert.deepEqual(after.at(-1).levels,['H1','H1','H1']);
+        assert.equal(after.at(-1).body,sections.body.replaceAll('\n',''));
+        assert.deepEqual((await studio('read',id)).headings,sections.headings);
+      }
+      if (name==='flatten') {
+        // Retry the same blocked job on a native one-style editor. A single
+        // preview and post must suffice without re-importing the source.
+        await press('pv-more',batch);
+        await press('report',job.id);
+        assert.match(await page.locator('#qs-dialog').innerText(),/第 1 个非空段落.*小标题变成了普通段落/);
+        await press('dismiss');
+        await app.evaluate(()=>{globalThis.scenario.name='native';});
+        await press('retry',job.id);
+        const [retried]=await finished(batch);
+        assert.equal(retried.id,job.id);
+        assert.equal(retried.state,'submitted');
+        const retryState=await current();
+        assert.equal(retryState.previews,previews+1);
+        assert.equal(retryState.posts.length,after.length+1);
+        assert.deepEqual(retryState.posts.at(-1).levels,['H1']);
+        await press('plans');
       }
       if (name==='plain') assert.equal(after.at(-1).heading,'P');
       if (name==='label') assert.equal(after.at(-1).ai,true);

@@ -2,6 +2,7 @@
 
 const { editors } = require('./plan');
 const { createWorker } = require('./editor-worker');
+const { createToutiaoBody } = require('./toutiao-body');
 const { origin,url } = editors.toutiao;
 
 function isNewArticle(raw) {
@@ -201,5 +202,5 @@ function controls(inspector,{jpeg,title},{until,mark,unique,delay}) {
   return { coverNodes,coverOK,missingMode,uploadCover,prepareSubmit };
 }
 
-const deliverArticle = createWorker({platform:'toutiao',isNewArticle,controls,receipt,alternate:url+'?from=menu'});
+const deliverArticle = createWorker({platform:'toutiao',isNewArticle,controls,createBody:createToutiaoBody,receipt,alternate:url+'?from=menu'});
 module.exports = {deliverArticle,isNewArticle,receipt};

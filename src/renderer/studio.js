@@ -293,7 +293,8 @@ window.createStudioController = ({ api, notify, action }) => {
       '<div class="qs-platform-settings" role="group" aria-label="'+name+'设置">'+
       '<strong><img alt="" src="../assets/platforms/'+platform+'.png">'+name+'设置</strong>'+
       check(platform+'-ai',platforms[platform].declaration,ai)+
-      check('topics','在文末添加 #话题#',addTopics)+sub(scheduling?'适用于本计划全部文章':'整批立即发布')+'</div></div>';
+      check('topics','在文末添加 #话题#',addTopics)+sub(scheduling?'适用于本计划全部文章':'整批立即发布')+'</div>'+
+      (platform==='toutiao' && articles.some(x=>x.headingCount)?sub('头条可能统一小标题样式，素材库保留原层级。'):'')+'</div>';
     get('filters').innerHTML=`<div class="qs-row qs-tools">${search('搜索标题、话题或编号')}
       ${row(filters.filter(([key,,n])=>n || !key || key===issueFilter).map(([key,name,n])=>btn('info-filter',name+' '+n,'cv-filter',
         attr(key)+' aria-pressed="'+(key===issueFilter)+'"')).join(''))}</div>`;
@@ -821,7 +822,8 @@ window.createStudioController = ({ api, notify, action }) => {
       'find-schedule':'未找到平台定时入口','open-schedule':'打开平台定时弹窗','set-schedule':'选择定时日期和时间',
       'verify-schedule':'核对平台时间','confirm-schedule':'提交定时任务','schedule-receipt':'等待平台定时回执',
       'existing-draft':'已有稿件保护，未提交', 'cover-required':'此页面要求封面，未提交',
-      'check-headings':'正文或标题层级与核对稿不一致', 'fill-title':'填写标题', 'fill-body':'填写正文', 'check-cover':'核对封面模式',
+      'check-headings':'正文或标题层级与核对稿不一致', 'check-body':'正文与核对稿不一致',
+      'fill-title':'填写标题', 'fill-body':'填写正文', 'check-cover':'核对封面模式',
       'set-ai-declaration':'设置'+name+' AI 声明','verify-ai-declaration':'核对'+name+' AI 声明',
       'open-cover':'打开封面弹窗','upload-cover':'等待封面上传','check-cover-preview':'等待裁剪预览',
       'check-cover-confirm':'等待单图确认按钮','confirm-cover':'等待封面回显','check-publish':'核对发布条件',
@@ -829,6 +831,10 @@ window.createStudioController = ({ api, notify, action }) => {
     };
     const nav = report.navigation;
     const last = report.actions?.at(-1);
+    const bodyIssue = report.platform==='toutiao' && ['check-body','check-headings'].includes(last?.step) && {
+      text:'文字不一致',count:'非空段落数不一致',structure:'无法识别段落结构',media:'出现额外媒体或链接',
+      'missing-heading':'小标题变成了普通段落','extra-heading':'普通段落变成了小标题',level:'小标题级别不符'
+    }[last.reason];
     const submission = report.submission;
     const receiptStatus = {
       none:'未观察到发布请求', unavailable:'未能读取发布响应', pending:'未收到发布响应',
@@ -855,6 +861,9 @@ window.createStudioController = ({ api, notify, action }) => {
     const field = {empty:'空白',spacing:'仅空白符',placeholder:'占位提示',text:'已有文字',media:'媒体或链接',matches:'与本次稿件相同'};
     const draft = report.draft;
     openModal(name+'任务诊断', '<div class="qs-full"><strong>' + esc(steps[report.phase]) + ' · ' + esc(location) + '</strong>' +
+      (bodyIssue ? sub([last.block && '第 '+last.block+' 个非空段落',bodyIssue,
+        last.expectedBlocks!=null && '核对稿 '+last.expectedBlocks+' 段、'+last.expectedHeadings+' 个小标题',
+        last.actualBlocks!=null && '编辑器 '+last.actualBlocks+' 段、'+last.actualHeadings+' 个小标题'].filter(Boolean).join(' · ')) : '') +
       (submission ? sub([submission.redirected && '编辑页已跳转', submission.form==='matched' && '提交时间与排期一致',
         '未自动重发，请先查看'+name+'作品记录'].filter(Boolean).join(' · ')) : '') +
       (scheduleField ? sub([scheduleField,last.attempt && '第 ' + last.attempt + ' 次选择',last.reason].filter(Boolean).join(' · ')) : '') +

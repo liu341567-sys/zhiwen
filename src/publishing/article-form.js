@@ -2,7 +2,7 @@
 
 // Serialized into an isolated world. Only reviewed article data crosses the
 // boundary. Platform controls handle the cover and final submission.
-async function prepare(inspector, data, createControls, openSchedule) {
+async function prepare(inspector, data, createControls, openSchedule, createBody) {
   const { url, title, body, headings = [], jpeg, target, name, ai, declaration:aiLabel } = data;
   const { dialogs, fieldState, emptyField } = inspector;
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -78,13 +78,13 @@ async function prepare(inspector, data, createControls, openSchedule) {
     }
   }
 
-  const richPaste = inspector.platform === 'toutiao';
   const levels = new Map(headings.map(h => [h.line,h.level]));
   const lines = body.split('\n');
   const clean = text => text.replace(/\u00a0/g,' ').replace(/[\u200b\ufeff]/g,'').trim();
+  const platformBody = createBody?.(inspector,{lines,levels,clean,mark,until});
   function bodyState(editor) {
     const state = fieldState(editor,body);
-    if ((!levels.size && !richPaste) || state === 'media' || emptyField(state)) return state;
+    if (platformBody || !levels.size || state === 'media' || emptyField(state)) return state;
     // innerText introduces extra line breaks around block elements in
     // Chromium. Compare every block and its actual tag instead.
     const blocks = [...editor.childNodes].filter(n => n.nodeType !== 3 || clean(n.textContent));
@@ -162,9 +162,10 @@ async function prepare(inspector, data, createControls, openSchedule) {
     mark('fill-body');
     const doc = editor.ownerDocument;
     const fragment = doc.createElement('div');
+    const singleHeading = levels.size && platformBody?.singleHeading(editor);
     for (const [i,line] of lines.entries()) {
-      if (levels.size || richPaste) {
-        const block = doc.createElement(levels.has(i) ? 'h' + levels.get(i) : 'p');
+      if (levels.size || platformBody) {
+        const block = doc.createElement(levels.has(i) ? 'h' + (singleHeading ? 1 : levels.get(i)) : 'p');
         block.append(line ? doc.createTextNode(line) : doc.createElement('br'));
         fragment.append(block);
       } else {
@@ -181,7 +182,7 @@ async function prepare(inspector, data, createControls, openSchedule) {
     // ProseMirror maintains a separate document model. Offer a structured
     // paste first. Never insert twice when the page consumes the event.
     let insert = true;
-    if (richPaste) {
+    if (platformBody) {
       const clipboardData = new DataTransfer();
       clipboardData.setData('text/plain',body);
       clipboardData.setData('text/html',fragment.innerHTML);
@@ -236,12 +237,14 @@ async function prepare(inspector, data, createControls, openSchedule) {
     if (!empty(draft) || !empty(stable)) protectDraft(empty(stable) ? draft : stable);
     await writeTitle(field,editor);
     await writeBody(field,editor);
+    if (platformBody) await platformBody.settle(editor);
     function validateText() {
       check();
       const live = getEditor();
       if (!live || live.editor !== editor || live.field !== field || fieldState(field,title) !== 'matches') {
         throw new Error('编辑器中的标题或正文与核对稿不一致。');
       }
+      if (platformBody) return platformBody.validate(editor);
       if (bodyState(editor) !== 'matches') {
         if (!levels.size) throw new Error('编辑器中的正文与核对稿不一致。');
         mark('check-headings');

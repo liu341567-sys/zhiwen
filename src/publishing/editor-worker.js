@@ -90,7 +90,8 @@ async function attemptEditor(config, session, task, { cover, signal, beforeSubmi
     const target = task.scheduledAt == null ? null : timing.format(task.scheduledAt);
     const data = { url, title: task.title, body: task.body, headings:task.headings, jpeg: cover?.toString('base64'),
       target, name, declaration:config.declaration, ai:task[platform+'AI'] };
-    const writing = run('(' + prepare + ')(' + inspectorCode + ',' + JSON.stringify(data) + ',' + controls + ',' + (openSchedule || 'null') + ')');
+    const args = [inspectorCode, JSON.stringify(data), controls, openSchedule || 'null', config.createBody || 'null'];
+    const writing = run('(' + prepare + ')(' + args.join(',') + ')');
     const ready = await bounded(Promise.race([writing,replaced]), target ? 135000 : 95000);
     if (ready?.occupied && !previous && wc.getURL() === url && !wc.isLoadingMainFrame()) {
       return { [reopen]:{ reason:'existing-draft', navigation } };
