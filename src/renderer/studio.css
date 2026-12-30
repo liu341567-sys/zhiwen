@@ -129,6 +129,8 @@
     display: flex; flex-wrap: wrap; align-items: center; gap: 10px 24px;
     padding: 12px 16px; background: var(--surface); border-radius: var(--radius-panel);
   }
+  & .qs-declaration { display:inline-flex; align-items:center; gap:12px; flex-wrap:wrap; }
+  & .qs-declaration .qs-platform { color:var(--text); font-size:14px; }
   & .qs-platform-settings strong { display: inline-flex; align-items: center; gap: 8px; }
   & .qs-platform-settings img { width: 20px; height: 20px; border-radius: 5px; }
   & .qs-platform-settings .qs-flag { min-height: 28px; color: var(--text); }

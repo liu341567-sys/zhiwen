@@ -14,10 +14,10 @@ class Publisher {
     const plan = this.store.plan(input, this.profiles(), true);
     const id = randomUUID();
     this.ticket = { id, input, ...plan };
-    const describe=({key,mediaId,profileId,profileName,duplicate,previous,sameBatch,repeatToken,
+    const describe=({key,platform,mediaId,profileId,profileName,duplicate,previous,sameBatch,repeatToken,
       scheduledAt,issue,timeKey,locked,coverId,requiresCover,size})=>{
       const draft=plan.drafts.get(mediaId);
-      return {key,mediaId,profileId,profileName,duplicate,previous,sameBatch,repeatToken,title:draft.title,cover:!!draft.cover,
+      return {key,platform,mediaId,profileId,profileName,duplicate,previous,sameBatch,repeatToken,title:draft.title,cover:!!draft.cover,
         size,coverId,requiresCover,headingCount:draft.headings.length,scheduledAt,issue,timeKey,locked};
     };
     return {id,platform:plan.platform,baijiahaoAI:plan.baijiahaoAI,toutiaoAI:plan.toutiaoAI,
@@ -72,13 +72,13 @@ class Publisher {
       this.changed();
       try {
         const timed = task.scheduledAt !== null;
-        if (timed) timing.validate(task.scheduledAt);
+        if (timed) timing.validate(task.scheduledAt,Date.now(),task.platform);
         const receipt = await this.deliver(task, {
           cover: task.cover ? this.store.getCover(task.cover) : null,
           signal: job.controller.signal,
           beforeSubmit: () => {
             job.controller.signal.throwIfAborted();
-            if (timed) timing.validate(task.scheduledAt);
+            if (timed) timing.validate(task.scheduledAt,Date.now(),task.platform);
             // Durable marker must land BEFORE the first irreversible click.
             this.store.transition(task.id, 'preparing', 'submitting');
             job.crossed = true;

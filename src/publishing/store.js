@@ -86,6 +86,12 @@ class Studio {
       if (!batchColumns.includes('toutiaoAI')) {
         this.db.exec('ALTER TABLE batches ADD COLUMN toutiaoAI INTEGER CHECK(toutiaoAI IN (0,1))');
       }
+      // Legacy batches have a single platform. Freeze it on each existing
+      // job so a change of account or a restart can never reroute a task.
+      if (!columns.includes('platform')) {
+        this.db.exec("ALTER TABLE jobs ADD COLUMN platform TEXT NOT NULL DEFAULT 'baijiahao' CHECK(platform IN ('baijiahao','toutiao'))");
+        this.db.exec("UPDATE jobs SET platform='toutiao' WHERE batch IN (SELECT id FROM batches WHERE platform='toutiao')");
+      }
       if (!columns.includes('scheduledAt')) this.db.exec('ALTER TABLE jobs ADD COLUMN scheduledAt INTEGER');
       if (!columns.includes('scheduleCap')) this.db.exec('ALTER TABLE jobs ADD COLUMN scheduleCap INTEGER NOT NULL DEFAULT 0');
       this.db.exec('CREATE INDEX IF NOT EXISTS calendar_times ON jobs(scheduledAt,profileId) WHERE scheduledAt IS NOT NULL');
@@ -213,7 +219,7 @@ class Studio {
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end<=start || end-start>43*timing.day) {
       throw new Error('日历范围无效。');
     }
-    return this.db.prepare(`SELECT j.id,j.batch,j.state,j.profileId,j.profileName,j.scheduledAt,d.title,b.paused
+    return this.db.prepare(`SELECT j.id,j.batch,j.state,j.profileId,j.profileName,j.platform,j.scheduledAt,d.title,b.paused
       FROM jobs j JOIN drafts d ON d.batch=j.batch AND d.mediaId=j.mediaId JOIN batches b ON b.id=j.batch
       WHERE j.scheduledAt>=? AND j.scheduledAt<? AND j.state<>'cancelled' ORDER BY j.scheduledAt,j.id`).all(start,end);
   }
@@ -223,11 +229,11 @@ class Studio {
     const time = Date.now();
     return this.transaction(() => {
       this.db.prepare('INSERT INTO batches(id,created,name,platform,baijiahaoAI,toutiaoAI) VALUES(?,?,?,?,?,?)')
-        .run(id,time,plan.name || '',plan.platform,plan.baijiahaoAI == null ? null : Number(plan.baijiahaoAI),
+        .run(id,time,plan.name || '',plan.tasks[0].platform,plan.baijiahaoAI == null ? null : Number(plan.baijiahaoAI),
           plan.toutiaoAI == null ? null : Number(plan.toutiaoAI));
       const addDraft = this.db.prepare('INSERT INTO drafts VALUES(?,?,?,?,?)');
       const addHeadings = this.db.prepare('INSERT INTO draft_headings VALUES(?,?,?)');
-      const addJob = this.db.prepare('INSERT INTO jobs(batch,mediaId,profileId,profileName,fingerprint,updated,scheduledAt,scheduleCap) VALUES(?,?,?,?,?,?,?,?)');
+      const addJob = this.db.prepare('INSERT INTO jobs(batch,mediaId,profileId,profileName,fingerprint,updated,scheduledAt,scheduleCap,platform) VALUES(?,?,?,?,?,?,?,?,?)');
       const used=new Set(plan.tasks.map(t=>t.mediaId));
       for (const d of plan.drafts.values()) {
         if (!used.has(d.id)) continue;
@@ -236,8 +242,8 @@ class Studio {
       }
       const ordered = plan.tasks[0]?.scheduledAt ? [...plan.tasks].sort((a,b)=>a.scheduledAt-b.scheduledAt) : plan.tasks;
       for (const t of ordered) {
-        if (t.scheduledAt !== undefined) timing.validate(t.scheduledAt,time);
-        addJob.run(id,t.mediaId,t.profileId,t.profileName,t.fingerprint,time,t.scheduledAt ?? null,t.scheduleCap ?? 0);
+        if (t.scheduledAt !== undefined) timing.validate(t.scheduledAt,time,t.platform);
+        addJob.run(id,t.mediaId,t.profileId,t.profileName,t.fingerprint,time,t.scheduledAt ?? null,t.scheduleCap ?? 0,t.platform);
       }
       return id;
     });
@@ -248,7 +254,9 @@ class Studio {
   next() {
     // An error belongs to one article. Only work still in flight owns the
     // account. Neither a failed task nor an uncertain click re-enters the queue.
-    const row = this.db.prepare(`SELECT j.*, b.platform,b.baijiahaoAI,b.toutiaoAI,d.title,d.body,h.headings,COALESCE(c.cover,d.cover) AS cover FROM jobs j JOIN batches b ON b.id=j.batch
+    const row = this.db.prepare(`SELECT j.*,
+      CASE WHEN j.platform='baijiahao' THEN b.baijiahaoAI END AS baijiahaoAI,
+      CASE WHEN j.platform='toutiao' THEN b.toutiaoAI END AS toutiaoAI,d.title,d.body,h.headings,COALESCE(c.cover,d.cover) AS cover FROM jobs j JOIN batches b ON b.id=j.batch
       JOIN drafts d ON d.batch=j.batch AND d.mediaId=j.mediaId
       LEFT JOIN draft_headings h ON h.batch=j.batch AND h.mediaId=j.mediaId
       LEFT JOIN job_covers c ON c.job=j.id
@@ -272,7 +280,8 @@ class Studio {
     return JSON.parse(row.report);
   }
   batches() {
-    return this.db.prepare(`SELECT b.id,b.created,b.paused,b.name,b.platform,b.baijiahaoAI,b.toutiaoAI,count(*) AS total,
+    return this.db.prepare(`SELECT b.id,b.created,b.paused,b.name,
+      CASE WHEN min(j.platform)=max(j.platform) THEN min(j.platform) ELSE 'mixed' END AS platform,b.baijiahaoAI,b.toutiaoAI,count(*) AS total,
       count(DISTINCT j.profileId) AS accounts,count(DISTINCT j.mediaId) AS articles,
       min(j.scheduledAt) AS firstAt,max(j.scheduledAt) AS lastAt,
       (SELECT title FROM drafts WHERE batch=b.id ORDER BY rowid LIMIT 1) AS firstTitle,
@@ -286,18 +295,19 @@ class Studio {
   jobs({batch, page=0, search='', problems=false}) {
     const needle=text(search,200,'搜索内容');
     const where=`${jobSource} WHERE j.batch=?
-      AND instr(lower(d.title||' '||j.profileName||' '||j.profileId),lower(?))>0
+      AND instr(lower(d.title||' '||j.profileName||' '||j.profileId||' '||
+        CASE j.platform WHEN 'toutiao' THEN '今日头条 头条号' ELSE '百家号' END),lower(?))>0
       ${problems ? "AND j.state IN ('verify','blocked')" : ''}`;
     const total=this.db.prepare('SELECT count(*) AS n '+where).get(batch,needle).n;
     const index=Math.min(Math.max(0,Math.floor(page)||0),Math.max(0,Math.ceil(total/15)-1));
-    const rows=this.db.prepare(`SELECT j.id,j.state,j.profileId,j.profileName,j.note,j.receipt,j.scheduledAt,d.title,
+    const rows=this.db.prepare(`SELECT j.id,j.state,j.profileId,j.profileName,j.platform,j.note,j.receipt,j.scheduledAt,d.title,
       (SELECT paused FROM batches WHERE id=j.batch) AS paused,
       COALESCE(c.cover,d.cover)<>'' AS hasCover,j.updated,r.job IS NOT NULL AS hasReport,${needsCover} AS needsCover `+where+
       ' ORDER BY j.id LIMIT 15 OFFSET ?').all(batch,needle,15*index);
     return { rows, page:index, total };
   }
   coverSelection(batch,id) {
-    const target = this.db.prepare(`SELECT d.title,j.mediaId,j.profileId,j.profileName,b.paused,b.platform ${jobSource} JOIN batches b ON b.id=j.batch
+    const target = this.db.prepare(`SELECT d.title,j.mediaId,j.profileId,j.profileName,b.paused,j.platform ${jobSource} JOIN batches b ON b.id=j.batch
       WHERE j.batch=? AND j.id=? AND ${needsCover}`).get(batch,id);
     if (!target) throw new Error('该任务已变化或无需补封面，请刷新发布记录。');
     const jobs = this.db.prepare(`SELECT j.id,j.state,j.profileId,j.mediaId,d.title ${jobSource} WHERE j.batch=? AND
@@ -375,16 +385,16 @@ class Studio {
         return;
       }
       if (action==='published' && job.scheduledAt !== null) {
-        this.transition(id,'scheduled','published','用户已在百家号核实作品已发布',job.receipt);
+        this.transition(id,'scheduled','published','用户已在平台核实作品已发布',job.receipt);
         return;
       }
       if (action==='withdrawn' && job.scheduledAt !== null) {
-        this.transition(id,'scheduled','cancelled','用户已在百家号核实定时已取消',job.receipt);
+        this.transition(id,'scheduled','cancelled','用户已在平台核实定时已取消',job.receipt);
         return;
       }
       if (action==='skip') this.transition(id,'blocked','cancelled','已取消未提交任务');
       else if (action==='retry') {
-        if (job.scheduledAt !== null) timing.validate(job.scheduledAt);
+        if (job.scheduledAt !== null) timing.validate(job.scheduledAt,Date.now(),job.platform);
         this.transition(id,'blocked','queued');
       }
       else if (action==='acknowledge') this.transition(id,'verify',job.scheduledAt === null ? 'submitted' : 'scheduled','用户已核实平台记录');

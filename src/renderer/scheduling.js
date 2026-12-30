@@ -1,7 +1,7 @@
 'use strict';
 
 window.createSchedulePanel = ui => {
-  const {get,esc,row,btn,link,primary,attr,option,check,sub,pad,footer,openModal,request,notify,dialog} = ui;
+  const {get,esc,row,btn,link,primary,attr,option,check,sub,pad,footer,openModal,request,notify,dialog,platformName} = ui;
   const time = window.qiyeSchedule;
   const formats = {now:['立即发布','按顺序提交'],once:['统一定时','同一时间发布'],interval:['间隔排期','按分钟或小时'],daily:['按天排期','每日固定时刻']};
   const icons = {
@@ -82,6 +82,7 @@ window.createSchedulePanel = ui => {
   }
   function render(tasks,distribution) {
     base=tasks; spread=distribution;
+    const periods=[...new Set(tasks.map(t=>t.platform))].map(id=>platformName(id)+'需提前 '+time.leadHours(id)+' 小时至 7 天。').join('');
     const now = rule.mode==='now';
     const options = option('','选择排期模板',selectedTemplate)+templates.map((t,i)=>option(String(i),t.name,selectedTemplate)).join('');
     get('head').innerHTML=pad('<h2>发布排期</h2>'+
@@ -97,7 +98,7 @@ window.createSchedulePanel = ui => {
       block('每日上限',row(input('number','cap',rule.cap,'min="0" max="10000" aria-label="每个账号每日上限"')+'条 / 账号')+
         sub('填 0 不限，计入其他计划的定时任务。'));
     get('list').innerHTML=now?'<div class="sc-now" id="qs-sc-estimate" aria-live="polite"></div>':`<div class="sc-layout"><div>${form}</div><aside><h3>排期预估</h3><div id="qs-sc-estimate" aria-live="polite"></div>
-      <div class="sc-safety"><b>百家号平台定时</b>${sub('需提前 1 小时至 7 天。平台接收后可关闭栖页。')}</div></aside></div>`;
+      <div class="sc-safety"><b>平台定时</b>${sub(periods+'平台接收后可关闭栖页。')}</div></aside></div>`;
     footer(now?'立即发布':'平台定时 · 北京时间',btn('back','上一步')+primary('review',(now?'核对任务':'生成排期并核对')+ui.icon('go')));
     estimate();
   }
@@ -176,7 +177,7 @@ window.createSchedulePanel = ui => {
   function review(tasks,removed=[],timed=true) {
     previewRows=tasks;
     const all=[...tasks,...removed];
-    const accounts = new Map(all.map(t=>[t.profileId,t.profileName]));
+    const accounts = new Map(all.map(t=>[t.profileId,platformName(t.platform)+' · '+t.profileName]));
     const keys=new Set(tasks.map(t=>t.key));
     for (const k of picked) if (!keys.has(k)) picked.delete(k);
     if (!accounts.has(accountFilter)) accountFilter='';
@@ -229,13 +230,13 @@ window.createSchedulePanel = ui => {
       case 'sc-edit': {
         const t=previewRows.find(t=>t.timeKey===id);
         adjustment=[id];
-        return openModal('修改发布时间',`<div class="qs-full"><strong>${esc(t.title)}</strong>${sub(t.profileName+' · 北京时间')}</div>
+        return openModal('修改发布时间',`<div class="qs-full"><strong>${esc(t.title)}</strong>${sub(platformName(t.platform)+' · '+t.profileName+' · 北京时间')}</div>
           <label class="qs-field qs-full">平台定时时间<input id="sc-edit-time" type="datetime-local" value="${time.format(t.scheduledAt)}"></label>
           <div class="qs-full">${sub('手动调整后自动锁定。')}</div>`,btn('dismiss','取消')+primary('sc-apply-time','保存时间'));
       }
       case 'sc-apply-time': {
         const v=document.getElementById('sc-edit-time').value;
-        time.validate(time.parse(v)); next[adjustment[0]]=v; break;
+        time.validate(time.parse(v),Date.now(),previewRows.find(t=>t.timeKey===adjustment[0])?.platform); next[adjustment[0]]=v; break;
       }
       case 'sc-shift':
         adjustment=previewRows.filter(t=>picked.has(t.key));
@@ -293,7 +294,7 @@ window.createSchedulePanel = ui => {
     const {start,first,end}=calendarRange();
     const list=await request('calendar',{start:first,end});
     if (!isCurrent()) return;
-    const accounts=new Map(list.map(t=>[t.profileId,t.profileName]));
+    const accounts=new Map(list.map(t=>[t.profileId,platformName(t.platform)+' · '+t.profileName]));
     if (!accounts.has(calendarAccount)) calendarAccount='';
     const month=time.date(start).slice(0,7);
     const period=view==='week'?time.date(first)+' 至 '+time.date(end-time.day):month.replace('-',' 年 ')+' 月';
@@ -306,7 +307,7 @@ window.createSchedulePanel = ui => {
     const today=time.date(Date.now());
     const byDate=new Map();
     const data=list.filter(t=>(!calendarAccount || t.profileId===calendarAccount) &&
-      [t.title,t.profileName,t.profileId].join(' ').toLowerCase().includes(searchText.toLowerCase()));
+      [t.title,platformName(t.platform),t.profileName,t.profileId].join(' ').toLowerCase().includes(searchText.toLowerCase()));
     for(const t of data) {
       const d=time.date(t.scheduledAt);
       if (!byDate.has(d)) byDate.set(d,[]);
@@ -330,7 +331,7 @@ window.createSchedulePanel = ui => {
     get('list').innerHTML=grid+'<div class="sc-day-head">'+(selectedDate||'本期排期')+' · '+periodRows.length+' 条'+
       (selectedDate?link('cal-date','显示本期',selectedDate):'')+'</div><div id="qs-cal-list"></div>';
     ui.listCalendar(periodRows);
-    footer(sub('已定时的作品请在百家号修改或撤销。'),primary('new-batch',ui.icon('plus')+'新建发布'));
+    footer(sub('已定时的作品请在对应平台修改或撤销。'),primary('new-batch',ui.icon('plus')+'新建发布'));
   }
   return {picked,clearFilters:()=>{dayFilter='';accountFilter='';},reset,resetReview,current,render,readField,change,ruleAction,review,filter,selection,reviewRow,reviewChange,reviewAction,
     calendar,calendarAction,refresh:async()=>{reservations=await request('reservations');}};

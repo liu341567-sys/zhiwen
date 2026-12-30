@@ -57,7 +57,7 @@ function digest(value) {
 // This is also the exact snapshot reviewed by the user and submitted by the worker.
 function makePlan(input, read, profiles, hasCover, {preview=false, required=new Set()}={}) {
   const { articles, accounts, mode, overrides = {}, addTopics, fallbackCover, baijiahaoAI, toutiaoAI } = input || {};
-  if (!['round', 'all'].includes(mode) || !Array.isArray(articles) || !articles.length ||
+  if (!['round', 'platform', 'all'].includes(mode) || !Array.isArray(articles) || !articles.length ||
       !Array.isArray(accounts) || !accounts.length || new Set(accounts).size !== accounts.length) {
     throw new Error('请选择文章和不同的账号环境。');
   }
@@ -68,25 +68,19 @@ function makePlan(input, read, profiles, hasCover, {preview=false, required=new 
     if (!p) throw new Error('目标环境已不存在或不支持文章发布。');
     return { id, name: p.name, platform:accountPlatform(p) };
   });
-  // An account, never a renderer-supplied URL, selects the worker. A batch
-  // has a single platform contract, including title limits and declarations.
-  const platform = targets[0].platform;
-  if (targets.some(t=>t.platform !== platform) || (input.platform !== undefined && input.platform !== platform)) {
-    throw new Error('请为同一计划选择同一平台的账号。');
+  const selected=new Set(targets.map(t=>t.platform));
+  const platform=selected.size>1 ? 'mixed' : targets[0].platform;
+  if (input.platform!==undefined && input.platform!==platform) throw new Error('所选账号与目标平台不一致，请重新核对。');
+  const distribution=preflight.distribute(targets,mode,overrides);
+  if (articles.length*distribution.width>10000) throw new Error('一批最多 10,000 条任务，请缩小本次选择。');
+  for (const [id,value] of Object.entries({baijiahao:baijiahaoAI,toutiao:toutiaoAI})) {
+    if (value!==undefined && (!selected.has(id) || typeof value!=='boolean')) throw new Error('请重新选择当前平台的 AI 声明。');
   }
-  if (!preflight.platforms[platform].scheduling && input.schedule !== undefined && input.schedule?.mode !== 'now') {
-    throw new Error('今日头条目前仅支持立即发布，请重新核对计划。');
-  }
-  if ([baijiahaoAI,toutiaoAI].some(value=>value !== undefined && typeof value !== 'boolean') ||
-      (platform === 'toutiao' ? baijiahaoAI : toutiaoAI) !== undefined) {
-    throw new Error('请重新选择当前平台的 AI 声明。');
-  }
-  const owned = new Map(targets.map(p => [p.id, p]));
   const drafts = new Map();
   const tasks = [];
   const removed = new Set(input.removed || []);
   const errors = [];
-  let size = 0;
+  let size = 0, previousPosition=-1;
   for (const [i, item] of articles.entries()) {
     const original = read(item.id);
     if (!original || original.kind !== 'article' || item.revision !== original.revision || drafts.has(item.id)) {
@@ -94,18 +88,30 @@ function makePlan(input, read, profiles, hasCover, {preview=false, required=new 
     }
     const draft = content({ ...original, ...item.edit });
     if (!draft.cover) draft.cover = text(item.batchCover || fallbackCover || '',64,'封面编号');
-    const check = preflight.inspect({...draft,coverMissing:!!draft.cover && !hasCover(draft.cover)}, {addTopics,platform});
-    if (check.blocked) errors.push('《'+draft.title.slice(0,64)+'》'+check.issues.map(x=>x.label).join('、'));
+    // Filtering out articles with preflight issues must never move a later
+    // article to another account (possibly with a different title limit).
+    const position=item.position ?? i;
+    if (!Number.isSafeInteger(position) || position<=previousPosition) throw new Error('文章顺序已变化，请重新核对。');
+    previousPosition=position;
+    const audience=distribution.assign(item.id,position);
+    const checks=new Map();
+    const coverMissing=!!draft.cover && !hasCover(draft.cover);
+    for (const p of audience) {
+      if (checks.has(p.platform) || removed.has(item.id+'@'+p.id)) continue;
+      const check=preflight.inspect({...draft,coverMissing},{addTopics,platform:p.platform});
+      checks.set(p.platform,check);
+      if (check.blocked) errors.push(preflight.platforms[p.platform].name+'《'+draft.title.slice(0,64)+'》'+
+        check.issues.map(x=>x.label).join('、'));
+    }
     if (addTopics) draft.body += preflight.suffix(draft.body,draft.topics);
     size += draft.body.length + draft.headings.length * 24;
     if (size > 32000000) throw new Error('本批正文总长度超过 3,200 万字符，请分批处理。');
     const fingerprint = digest(JSON.stringify([draft.title, draft.body]));
     drafts.set(item.id, { ...draft, id: item.id, revision: original.revision, fingerprint });
-    const assignment = Object.hasOwn(overrides, item.id) ? owned.get(overrides[item.id]) : targets[i % targets.length];
-    for (const p of mode === 'all' ? targets : [assignment]) {
-      if (!p) throw new Error('指定账号已退出本批次，请检查分配。');
+    for (const p of audience) {
       const key = item.id + '@' + p.id;
-      const task = { key, removed:removed.has(key), profileId:p.id, profileName:p.name, mediaId:item.id, fingerprint, coverId:draft.cover, size:check.size };
+      const task = {key, platform:p.platform, removed:removed.has(key), profileId:p.id, profileName:p.name,
+        mediaId:item.id, fingerprint, coverId:draft.cover, size:checks.get(p.platform)?.size ?? preflight.length(draft.body)};
       if (!task.removed && !draft.cover && required.has(p.id)) {
         task.requiresCover = true;
         if (!preview) errors.push('「'+p.name+'」需要封面，请为《'+draft.title.slice(0,64)+'》补图。');
@@ -116,6 +122,6 @@ function makePlan(input, read, profiles, hasCover, {preview=false, required=new 
   if (errors.length) throw new Error(errors.slice(0,8).join('。') + (errors.length>8 ? '等 '+errors.length+' 项，请返回必填信息检查。' : ''));
   // The declaration belongs to this plan, never to the reusable article.
   return { drafts, tasks, mode, platform, baijiahaoAI:baijiahaoAI ?? null,
-    toutiaoAI:platform==='toutiao' ? toutiaoAI ?? false : null };
+    toutiaoAI:selected.has('toutiao') ? toutiaoAI ?? false : null };
 }
 module.exports = { isAccount, accountPlatform, editors, text, content, digest, makePlan, EDITOR_URL, ORIGIN };

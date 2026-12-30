@@ -8,8 +8,32 @@
   const length = text => /[\uD800-\uDBFF]/.test(text) ? Array.from(text).length : text.length;
   const platforms = {
     baijiahao: { name:'百家号', titleLimit:TITLE_LIMIT, declaration:'采用 AI 生成内容', scheduling:true },
-    toutiao: { name:'今日头条', titleLimit:30, declaration:'引用 AI', scheduling:false }
+    toutiao: { name:'今日头条', titleLimit:30, declaration:'引用 AI', scheduling:true }
   };
+  // Both preview and execution group the same ordered set of account IDs.
+  // A per-platform slot is independent from the account that currently owns it.
+  const slotKey=(mode,id,platform)=>mode==='platform' ? id+'@'+platform : id;
+  function distribute(targets,mode,overrides={}) {
+    const groups=new Map(), byId=new Map();
+    for (const target of targets) {
+      if (!groups.has(target.platform)) groups.set(target.platform,[]);
+      groups.get(target.platform).push(target);
+      byId.set(target.id,target);
+    }
+    const pools=mode==='platform' ? [...groups.values()] : [targets];
+    const width=mode==='all'?targets.length:pools.length;
+    function assign(id,i) {
+      if (mode==='all') return targets;
+      return pools.map(pool=>{
+        const key=slotKey(mode,id,pool[0].platform);
+        if (!Object.hasOwn(overrides,key)) return pool[i%pool.length];
+        const target=byId.get(overrides[key]);
+        if (!target || (mode==='platform' && target.platform!==pool[0].platform)) throw new Error('指定账号已退出本批次或平台不符，请检查分配。');
+        return target;
+      });
+    }
+    return {width,assign};
+  }
   function suffix(body,topics) {
     const tags = topics.map(t=>'#'+t+'#').filter(tag=>!body.includes(tag));
     return tags.length ? '\n\n'+tags.join(' ') : '';
@@ -45,7 +69,7 @@
       return {...article,cover:ids[slot] || '',slot:slot<ids.length ? slot : null};
     });
   }
-  const api={platforms,length,suffix,inspect,allocate};
+  const api={platforms,distribute,slotKey,length,suffix,inspect,allocate};
   if (node) module.exports=api;
   else window.qiyePreflight=api;
 })();

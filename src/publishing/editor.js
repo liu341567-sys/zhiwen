@@ -14,7 +14,7 @@ function createInspector(finder, platform='baijiahao', createUpload) {
   const label = el => el.textContent.replace(/\s/g, '');
   const enabled = el => !el.disabled && !el.readOnly && el.getAttribute('aria-disabled') !== 'true' &&
     !el.matches('.cheetah-btn-loading,.cheetah-radio-wrapper-disabled,.byte-btn-loading,.byte-btn-disabled,.byte-radio-disabled');
-  const dialogSelector = '.byte-drawer,.byte-modal,.cheetah-modal,.ant-modal,.modal,[role=alertdialog],[role=dialog],[aria-modal=true],dialog[open]';
+  const dialogSelector = '.byte-drawer,.byte-modal,.cheetah-modal,.ant-modal,.modal,[role=alertdialog],[role=dialog],[aria-modal=true],dialog[open]' + (toutiao ? ',.common-timing-picker' : '');
   const dialogs = () => find(dialogSelector).filter(el => !el.parentElement?.closest(dialogSelector));
   const needsLogin = () => !!find('iframe[src*="captcha"],.vcode-dialog,.pass-login-pop,.tang-pass-login,input[type=password],.pass-login-form').length ||
     dialogs().some(d => /登录|验证码|安全验证|身份验证|人机验证/.test(d.textContent));
@@ -41,7 +41,13 @@ function createInspector(finder, platform='baijiahao', createUpload) {
     find('button,[role=button],.publish-btn').filter(el=>!el.closest(excluded + ',[contenteditable=true]') && label(el)==='预览并发布') :
     find('.editor-component-operator button,button[data-testid=publish-btn],button.cheetah-btn-primary')
     .filter(el => !el.closest(excluded) && /^(立即)?发布$/.test(label(el)));
-  const scheduleButtons = () => uniqueOuter(find('button,[role=button],.editor-component-operator :is(a,span,div),[data-testid=schedule-btn]')
+  // Toutiao may insert the picker directly into the footer, with the
+  // timed preview button beside it. The original trigger can stay visible.
+  const timingPanel = el => !!el && (/定时(发布|发文)/.test(label(el)) ||
+    (toutiao && (el.matches('.common-timing-picker') || find('.common-timing-picker',el).length===1)));
+  const timedPreview = () => toutiao ? find('button,[role=button]').filter(el=>
+    !el.closest('[contenteditable=true],.article-content,.preview-content,'+sensitive) && label(el)==='预览并定时发布') : [];
+  const scheduleButtons = () => toutiao && (timedPreview().length || dialogs().some(timingPanel)) ? [] : uniqueOuter(find('button,[role=button],.editor-component-operator :is(a,span,div),[data-testid=schedule-btn]')
     .filter(el=>!el.closest(excluded + ',[contenteditable=true]') && /^定时(发布|发文)$/.test(label(el)) &&
       (el.matches('button,[role=button],[data-testid=schedule-btn]') || !el.querySelector('button,[role=button],span,a,div'))));
   const coverModes = () => uniqueOuter(find(toutiao ? 'label.byte-radio,label:has(input[type=radio]),[role=radio]' :
@@ -166,6 +172,7 @@ function createInspector(finder, platform='baijiahao', createUpload) {
   // a report. Finder only gets a fixed dictionary of public UI identifiers.
   const classes = new Set(('input-box edui-editor edui-editor-iframeholder news-editor-pc view title-input titleInput ' +
     'article-title article-editor client_components_titleInput client_pages_edit_components_titleInput ' +
+    'common-timing-picker byte-select byte-select-view day-select hour-select minute-select byte-select-option byte-select-popup ' +
     'article-cover article-cover-add article-cover-images byte-radio byte-checkbox byte-drawer byte-modal byte-tabs-header-title publish-btn ' +
     'byte-drawer-wrapper mp-ic-img-drawer upload-image-panel upload-handler confirm-btns byte-btn-primary byte-drawer-footer ' +
     'ProseMirror public-DraftEditor-content FeEditorApp editor-component-operator cheetah-btn cheetah-btn-primary ' +
@@ -215,9 +222,10 @@ function createInspector(finder, platform='baijiahao', createUpload) {
     const {titles, bodies, reason} = locate();
     const actionButtons = publishButtons();
     const timers = scheduleButtons();
-    const timeControls = dialogs().filter(m=>/定时(发布|发文)/.test(label(m)))
-      .flatMap(m=>find('input,select,.cheetah-select,.ant-select,button,[role=button]',m).filter(n=>!n.closest(sensitive)));
-    const popup = find('.cheetah-picker-dropdown,.ant-picker-dropdown,.cheetah-select-dropdown,.ant-select-dropdown,[role=listbox]')
+    const timeControls = dialogs().filter(timingPanel)
+      .flatMap(m=>find('input,select,.cheetah-select,.ant-select,.byte-select,.byte-select-view,button,[role=button]',m).filter(n=>!n.closest(sensitive)));
+    for (const button of timedPreview()) if (!timeControls.includes(button)) timeControls.push(button);
+    const popup = find('.cheetah-picker-dropdown,.ant-picker-dropdown,.cheetah-select-dropdown,.ant-select-dropdown,.byte-select-popup,[role=listbox]')
       .filter(n=>timeControls.length && !n.closest(sensitive));
     const modes = coverModes();
     const declarations = aiDeclarations();
@@ -245,6 +253,11 @@ function createInspector(finder, platform='baijiahao', createUpload) {
       match: reason, message: reasons[reason], readyState: document.readyState,
       viewport: [innerWidth,innerHeight], visibility: document.visibilityState, dialogCount: dialogs().length,
       titleCount: titles.length, bodyCount: bodies.length, publishCount: actionButtons.length,
+      ...(toutiao && timeControls.length ? {schedulePicker:{
+        inline:dialogs().some(n=>n.matches('.common-timing-picker')), preview:timedPreview().length,
+        day:find('.common-timing-picker .day-select').length,hour:find('.common-timing-picker .hour-select').length,
+        minute:find('.common-timing-picker .minute-select').length,summary:find('.common-timing-picker .publish-time').length
+      }} : {}),
       scheduleCount:timers.length, scheduleEntries:describeSet(timers,'schedule-open'),
       scheduleControls:timeControls.slice(0,16).map(n=>describe(n,n.matches('button,[role=button]')?'schedule-button':'schedule-field')),
       scheduleMenus:describeSet(popup,'schedule-menu'),
@@ -262,6 +275,6 @@ function createInspector(finder, platform='baijiahao', createUpload) {
     };
   }
   return { platform, locate, reasons, snapshot, inEditor, accessible, needsLogin, visible, enabled, label, find, dialogs, frames, upload,
-    publishButtons, scheduleButtons, aiDeclarations, dialogSelector, coverModes, coverConfirmation, fieldState, emptyField, promptLike, describe, sensitive, titleZone, isTitle, trustedFrame };
+    publishButtons, scheduleButtons, timingPanel, timedPreview, aiDeclarations, dialogSelector, coverModes, coverConfirmation, fieldState, emptyField, promptLike, describe, sensitive, titleZone, isTitle, trustedFrame };
 }
 module.exports = { createInspector };

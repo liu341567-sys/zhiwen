@@ -2,7 +2,7 @@
 
 // Serialized into an isolated world. Only reviewed article data crosses the
 // boundary. Platform controls handle the cover and final submission.
-async function prepare(inspector, data, createControls, openSchedule, createBody) {
+async function prepare(inspector, data, createControls, openSchedule, createBody, selectCover) {
   const { url, title, body, headings = [], jpeg, target, name, ai, declaration:aiLabel } = data;
   const { dialogs, fieldState, emptyField } = inspector;
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -31,7 +31,7 @@ async function prepare(inspector, data, createControls, openSchedule, createBody
     const match = inspector.locate();
     return match.reason === 'ready' && match;
   };
-  const hooks = {until,check,mark,delay,unique,openSchedule};
+  const hooks = {until,check,mark,delay,unique,openSchedule,selectCover};
   const {coverNodes,coverOK,missingMode,uploadCover,prepareSubmit} = createControls(inspector,data,hooks);
 
   let declarationSeen = false;

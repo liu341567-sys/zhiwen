@@ -38,7 +38,7 @@ window.createStudioController = ({ api, notify, action }) => {
   const note = s => `<div class="qs-warn">${esc(s)}</div>`;
   const check = (key, label, on) => `<label class="qs-flag"><input type="checkbox" id="qs-${key}" ${on ? 'checked' : ''}>${label}</label>`;
   const {platforms}=window.qiyePreflight;
-  const platformName=id=>platforms[id]?.name || '发布平台';
+  const platformName=id=>id==='mixed'?'百家号 + 今日头条':platforms[id]?.name || '发布平台';
   const logo=id=>'<span class="qs-platform"><img alt="" src="../assets/platforms/'+esc(id)+'.png">'+platformName(id)+'</span>';
   const badge = (key, cover) => `<span class="qs-badge">${cover ? thumb(cover) : icon(key)}</span>`;
   const thumb = id => `<img class="qs-cover-view" draggable="false" data-thumb="${esc(id)}" alt="封面">`;
@@ -58,9 +58,11 @@ window.createStudioController = ({ api, notify, action }) => {
   let library = new Map(), accounts = new Map(), rows = [], filtered = [];
   const picks = { library:new Set(), article: new Set(), photos: new Set(), video: new Set() };
   const targets = new Set(), edits = new Map();
-  let spread = 'round', overrides = {}, addTopics = false, ai = false, preview;
+  let spread = 'round', overrides = {}, addTopics = false, ai = {}, preview, explicitSpread=false;
   let platform='baijiahao';
   const declaration = plan => {
+    if (plan.platform==='mixed') return Object.keys(platforms).filter(id=>plan[id+'AI']!=null)
+      .map(id=>platformName(id)+' AI 声明'+(plan[id+'AI']?'已开启':'未开启')).join(' · ');
     const choice=plan[plan.platform+'AI'];
     return choice==null ? '' : choice ? 'AI 声明已开启' : 'AI 声明未开启';
   };
@@ -72,7 +74,7 @@ window.createStudioController = ({ api, notify, action }) => {
   const selectedArticles = () => [...picks.article].map(id => library.get(id));
   const thumbnails = new Map();
   const panel = window.createSchedulePanel({get,esc,row,btn,link,primary,attr,option,check,sub,pad,footer,
-    openModal,request,notify,dialog,icon,search,listCalendar});
+    openModal,request,notify,dialog,icon,search,listCalendar,platformName});
   let jobRows = new Map(), batchRows = new Map(), historyView;
   let removed=new Set(), approved=new Set(), deferred=new Set(), reviewFilter='', lastRemoval=[];
   const plans=window.createPlanViews({get,esc,option,sub,pad,btn,primary,link,attr,check,row,count,icon,dialog,
@@ -119,8 +121,26 @@ window.createStudioController = ({ api, notify, action }) => {
   }
   function resetSearch() { query = ''; issueFilter=''; only = false; page = 0; folder = ''; }
   const accountsFor = id => [...accounts.values()].filter(p=>p.platform===id);
+  const selectedAccounts=()=>[...targets].map(id=>accounts.get(id)).filter(Boolean);
+  const selectedPlatforms=()=>[...new Set(selectedAccounts().map(p=>p.platform))];
+  const distribution=()=>preflight.distribute(selectedAccounts(),spread,overrides);
+  function syncSpread() {
+    const mixed=selectedPlatforms().length>1;
+    if (targets.size<2 || (spread==='platform' && !mixed)) explicitSpread=false;
+    const next=explicitSpread ? spread : mixed?'platform':'round';
+    if (spread!==next) overrides={};
+    spread=next;
+  }
+  function spreadMenu() {
+    if (targets.size<2) return '';
+    const mixed=selectedPlatforms().length>1;
+    return '<select id="qs-spread" aria-label="分配方式">'+
+      (mixed?option('platform','每个平台各发一次，平台内轮流',spread):'')+
+      option('round',mixed?'每篇只发一次，跨平台轮流':'轮流分配',spread)+
+      option('all','每个账号发全部文章',spread)+'</select>';
+  }
   function resetDestination(id) {
-    platform=id; ai=false; preview=null; overrides={}; spread='round';
+    platform=id; ai={}; explicitSpread=false; preview=null; overrides={}; spread='round';
     targets.clear(); panel.reset(); removed.clear(); approved.clear(); deferred.clear();
     lastRemoval=[]; reviewFilter=''; skipped.clear();
   }
@@ -140,11 +160,12 @@ window.createStudioController = ({ api, notify, action }) => {
     const [media, profiles, data] = await Promise.all([request('list'), request('accounts'), request('batches')]);
     updateCount(data.batches);
     library = byId(media);
+    const previous=accounts;
     accounts = byId(profiles);
     for (const set of Object.values(picks)) for (const id of set) if (!library.has(id)) set.delete(id);
-    for (const id of targets) if (accounts.get(id)?.platform!==platform) targets.delete(id);
+    for (const id of targets) if (!accounts.has(id) || accounts.get(id).platform!==previous.get(id)?.platform) targets.delete(id);
     for (const [id, profileId] of Object.entries(overrides)) if (!targets.has(profileId)) delete overrides[id];
-    if (targets.size < 2) spread = 'round';
+    syncSpread();
   }
   function show(key, next = 0) {
     mode = key;
@@ -159,7 +180,7 @@ window.createStudioController = ({ api, notify, action }) => {
     const pending = '<small id="qs-outstanding" title="排队及执行中的计划" ' + (outstanding ? '' : 'hidden') + '>' + outstanding + '</small>';
     const nav = Object.keys(modes).map(key => btn('mode', icon(key) + modes[key] + (key === 'history' ? pending : ''), '',
       attr(key) + (mode === key ? ' aria-current="page"' : ''))).join('');
-    const path=platforms[platform].scheduling ? [0,1,2,3,4] : [0,1,2,4];
+    const path=[0,1,2,3,4];
     const bar = path.map((i,index)=>i<step ? btn('to-step','<i>'+icon('check')+'</i>'+steps[i],'qs-step',attr(i)) :
       `<span class="qs-step" ${i===step?'aria-current="step"':''}><i>${index+1}</i>${steps[i]}</span>`).join('<span class="qs-connector"></span>');
     get('nav').innerHTML = nav;
@@ -176,9 +197,9 @@ window.createStudioController = ({ api, notify, action }) => {
     else if (step === 1) accountsPage();
     else if (step === 2) informationPage();
     else if (step === 3) {
-      const ids=[...targets];
-      panel.render(included().flatMap(({id},i)=>(spread==='all' ? ids : [overrides[id] || ids[i%ids.length]])
-        .map(profileId=>({profileId,mediaId:id,removed:removed.has(id+'@'+profileId)}))),spread);
+      const {assign}=distribution();
+      panel.render(included().flatMap(({id,position})=>assign(id,position).map(p=>({profileId:p.id,platform:p.platform,
+        mediaId:id,removed:removed.has(id+'@'+p.id)}))),spread);
     } else reviewPage();
     loadThumbnails();
   }
@@ -242,19 +263,23 @@ window.createStudioController = ({ api, notify, action }) => {
   }
 
   function accountsPage() {
-    const list=accountsFor(platform);
-    const choices=Object.keys(platforms).map(id=>btn('platform',logo(id)+'<small>'+accountsFor(id).length+'</small>',
+    syncSpread();
+    const list=only?selectedAccounts():accountsFor(platform);
+    const width=targets.size?distribution().width:0;
+    const total=width*picks.article.size;
+    const choices=Object.keys(platforms).map(id=>btn('platform',logo(id)+'<small>'+accountsFor(id).filter(p=>targets.has(p.id)).length+'/'+accountsFor(id).length+'</small>',
       'qs-destination',attr(id)+' aria-pressed="'+(id===platform)+'"')).join('');
-    get('head').innerHTML = pad('<h2>选择账号</h2>' + sub('发布期间请勿切换登录账号。'))+
+    get('head').innerHTML = pad('<h2>选择账号</h2>' + sub('切换平台可继续选账号，已选账号会保留。'))+
       '<div class="qs-rule"><div class="qs-summary"><div class="qs-destinations" role="group" aria-label="发布平台">'+
       choices+'</div>'+plans.field()+'</div></div>';
-    get('filters').innerHTML = `<div class="qs-row qs-tools">${search('搜索环境名、备注或编号')}${check('only','只看已选',only)}</div>`;
-    paginate(list.filter(x => (!only || targets.has(x.id)) && matches(x.name, x.notes, x.id)), x =>
-      `<div class="qs-entry">${selectable(x, [x.id.slice(0, 8), x.notes].filter(Boolean).join(' · '), badge('user'))}${link('open', '查看环境', x.id)}</div>`,
-      list.length ? empty('没有匹配的环境', '', link('reset', '清空筛选')) :
+    get('filters').innerHTML = `<div class="qs-row qs-tools">${search('搜索环境名、备注或编号')}${row(spreadMenu()+check('only','只看已选',only))}</div>`;
+    paginate(list.filter(x => (!only || targets.has(x.id)) && matches(platformName(x.platform),x.name,x.notes,x.id)), x =>
+      `<div class="qs-entry">${selectable(x, [platformName(x.platform),x.id.slice(0, 8), x.notes].filter(Boolean).join(' · '), badge('user'))}${link('open', '查看环境', x.id)}</div>`,
+      list.length || only ? empty('没有匹配的环境', '', link('reset', '清空筛选')) :
         empty('还没有'+platformName(platform)+'环境', '先创建'+(platform==='toutiao'?'头条号':'百家号')+'环境并登录。', link('environments', '前往环境')), true);
-    footer('已选 ' + count(picks.article.size) + ' 篇文章 · ' + count(targets.size) + ' 个账号' + (targets.size ? link('clear','清空账号') : ''),
-      btn('back','上一步') + primary('information','文章信息' + icon('go'), !targets.size));
+    footer('已选 ' + count(picks.article.size) + ' 篇文章 · ' + count(targets.size) + ' 个账号' + (targets.size ?
+      ' · '+count(total)+' 条任务'+(total>10000?'（最多 10,000 条）':'')+link('clear','清空账号') : ''),
+      btn('back','上一步') + primary('information','文章信息' + icon('go'), !targets.size || total>10000));
   }
 
   // Allocate before filtering and paging. Unchecking an exception or moving
@@ -264,18 +289,20 @@ window.createStudioController = ({ api, notify, action }) => {
       const edit=edits.get(x.id);
       return edit ? {...x,...edit,coverMissing:edit.cover===x.cover && x.coverMissing,headingCount:edit.headings?.length ?? x.headingCount} : x;
     });
-    const ids=[...targets];
+    const {assign}=distribution();
     return covers.allocate(items,common).map((draft,i)=>{
-      const audience=spread==='all'?ids:[overrides[draft.id]||ids[i%ids.length]];
-      const required=audience.some(id=>!removed.has(draft.id+'@'+id) && accounts.get(id)?.requiresCover);
-      const check=preflight.inspect(draft,{addTopics,required,platform});
-      return {...draft,...check};
+      const audience=assign(draft.id,i).filter(p=>!removed.has(draft.id+'@'+p.id));
+      const required=audience.some(p=>p.requiresCover);
+      const limitPlatform=audience.some(p=>p.platform==='toutiao')?'toutiao':'baijiahao';
+      const check=preflight.inspect(draft,{addTopics,required,platform:limitPlatform});
+      return {...draft,...check,position:i,titleLimit:platforms[limitPlatform].titleLimit};
     });
   }
   const included=()=>preparedArticles().filter(x=>!skipped.has(x.id));
   const issueTags=issues=>'<div class="cv-issues">'+issues.map(x=>status(x.label,x.warning?'qs-problem':'cv-error')).join('')+'</div>';
   function informationPage() {
-    const {name,titleLimit,scheduling}=platforms[platform];
+    const selected=selectedPlatforms();
+    const limits=selected.map(id=>platformName(id)+' 2–'+platforms[id].titleLimit+' 字').join('，');
     const articles=preparedArticles();
     const counts={all:0,title:0,body:0,cover:0};
     for (const x of articles) {
@@ -287,14 +314,14 @@ window.createStudioController = ({ api, notify, action }) => {
     const filters=[['','全部文章',articles.length],['all','只看异常',counts.all],['title','标题',counts.title],
       ['body','正文',counts.body],['cover','封面',counts.cover]];
     get('head').innerHTML=pad('<div><h2>文章信息</h2>'+
-      sub('标题 2–'+titleLimit+' 字，正文及话题最多 40,000 字。')+'</div>'+
+      sub('标题 '+limits+'，正文及话题最多 40,000 字。')+'</div>'+
       row((clean?status(clean+' 篇通过'):'')+(counts.all?status(counts.all+' 篇需留意','qs-problem'):''))) +
       '<div class="qs-rule">'+covers.render(common,articles)+
-      '<div class="qs-platform-settings" role="group" aria-label="'+name+'设置">'+
-      '<strong><img alt="" src="../assets/platforms/'+platform+'.png">'+name+'设置</strong>'+
-      check(platform+'-ai',platforms[platform].declaration,ai)+
-      check('topics','在文末添加 #话题#',addTopics)+sub(scheduling?'适用于本计划全部文章':'整批立即发布')+'</div>'+
-      (platform==='toutiao' && articles.some(x=>x.headingCount)?sub('头条可能统一小标题样式，素材库保留原层级。'):'')+'</div>';
+      '<div class="qs-platform-settings" role="group" aria-label="平台设置">'+
+      selected.map(id=>'<div class="qs-declaration"><strong>'+logo(id)+'</strong>'+
+        check(id+'-ai',platforms[id].declaration,ai[id])+'</div>').join('')+
+      check('topics','在文末添加 #话题#',addTopics)+'</div>'+
+      (selected.includes('toutiao') && articles.some(x=>x.headingCount)?sub('头条可能统一小标题样式，素材库保留原层级。'):'')+'</div>';
     get('filters').innerHTML=`<div class="qs-row qs-tools">${search('搜索标题、话题或编号')}
       ${row(filters.filter(([key,,n])=>n || !key || key===issueFilter).map(([key,name,n])=>btn('info-filter',name+' '+n,'cv-filter',
         attr(key)+' aria-pressed="'+(key===issueFilter)+'"')).join(''))}</div>`;
@@ -302,7 +329,7 @@ window.createStudioController = ({ api, notify, action }) => {
       matches(x.id,x.title,...x.topics));
     paginate(visible,x=>{
       const picture=x.coverMissing||!x.cover?'':x.slot==null?'独立封面':'批量封面 '+covers.number(x.slot);
-      const meta=[x.titleSize+'/'+titleLimit+' 字',x.size+' 字正文'+structure(x.headingCount),picture,...x.topics.map(t=>'#'+t)];
+      const meta=[x.titleSize+'/'+x.titleLimit+' 字',x.size+' 字正文'+structure(x.headingCount),picture,...x.topics.map(t=>'#'+t)];
       return `<div class="qs-entry cv-article">
         <div class="qs-item">${badge('article',x.coverMissing?'':x.cover)}
         <div class="qs-copy"><span class="qs-name">${esc(x.title)}</span>${sub(meta.filter(Boolean).join(' · '))}</div></div>
@@ -311,14 +338,15 @@ window.createStudioController = ({ api, notify, action }) => {
     },empty('没有符合条件的文章','',link('reset','显示全部')));
     const hint=blocked?sub(blocked+' 篇需修改'):counts.cover?sub('无图发布取决于账号权限。'):'';
     footer('共 '+count(articles.length)+' 篇 · '+targets.size+' 个账号'+hint,btn('back','上一步')+
-      (counts.all && clean?btn('timeline-clean',(scheduling?'仅排期通过项 ':'仅核对通过项 ')+clean+' 篇'):'')+
-      primary('timeline',(scheduling?'发布排期':'核对任务')+icon('go'),!!blocked||!articles.length));
+      (counts.all && clean?btn('timeline-clean','仅排期通过项 '+clean+' 篇'):'')+
+      primary('timeline','发布排期'+icon('go'),!!blocked||!articles.length));
   }
   async function makePreview(keepFilter = false) {
     const input = {
-      articles: included().map(({ id, revision,cover,slot }) => ({ id,revision,edit:edits.get(id),batchCover:slot==null?'':cover })),
-      accounts: [...targets], mode: spread, overrides, addTopics, platform, [platform+'AI']:ai,
-      schedule:platforms[platform].scheduling?panel.current():{mode:'now'}, removed:[...removed],name:plans.name()
+      articles: included().map(({id,revision,position,cover,slot}) => ({id,revision,position,edit:edits.get(id),batchCover:slot==null?'':cover })),
+      accounts: [...targets], mode: spread, overrides, addTopics,
+      ...Object.fromEntries(selectedPlatforms().map(id=>[id+'AI',!!ai[id]])),
+      schedule:panel.current(), removed:[...removed],name:plans.name()
     };
     preview = await request('preview', input);
     if (keepFilter) draw();
@@ -331,14 +359,14 @@ window.createStudioController = ({ api, notify, action }) => {
     const {tasks,removed:omitted}=preview;
     const total=tasks.length, used=new Set(tasks.map(t=>t.profileId)).size;
     const repeats=tasks.filter(t=>t.repeatToken), pending=repeats.filter(pendingRepeat);
-    const timed=platforms[platform].scheduling && panel.current().mode!=='now';
+    const timed=panel.current().mode!=='now';
     const issues=tasks.filter(t=>t.issue).length, bare=tasks.filter(t=>!t.cover).length;
     const required=tasks.filter(t=>t.requiresCover).length;
     const ready=tasks.filter(t=>!needsReview(t)).length;
     const blocked=tasks.some(hard);
     const pictures=byId(included());
-    const assignment=targets.size>1?`<select id="qs-spread" aria-label="分配方式">
-      ${option('round','轮流分配',spread)}${option('all','每个账号发全部文章',spread)}</select>`:'';
+    const assignment=spreadMenu();
+    const accountsByPlatform=new Map(selectedPlatforms().map(id=>[id,selectedAccounts().filter(p=>p.platform===id).length]));
     const detail=targets.size>used?(targets.size-used)+' 个账号未分配任务':'';
     const coverCount=common.files.length;
     const coverAction=bare&&!coverCount ? btn('cover-default',icon('plus')+'添加封面','button-secondary','data-pool="review"') : '';
@@ -353,7 +381,7 @@ window.createStudioController = ({ api, notify, action }) => {
       (repeats.length?'<div class="qs-warn qs-summary"><span>'+
         (pending.length?pending.length+' 条重复待确认':'已允许 '+repeats.length+' 条重复发布')+'</span>'+
         row(link('rv-skip','跳过全部重复')+(pending.length?link('rv-allow','允许全部重复'):link('rv-reset','撤回允许')))+'</div>':'')+
-      (issues?note(issues+' 条时间异常，需提前 1 小时至 7 天。'):'')+
+      (issues?note(issues+' 条时间异常，请按标记调整。'):'')+
       (omitted.length?'<div class="qs-bulk">'+row('已移出 '+omitted.length+' 条'+
         (lastRemoval.some(k=>removed.has(k))?link('rv-undo','撤销'):'')+link('rv-restore-all','全部恢复'))+'</div>':'');
     const removedView=reviewFilter==='removed';
@@ -366,7 +394,7 @@ window.createStudioController = ({ api, notify, action }) => {
     const matchesCategory=t=>reviewFilter==='repeat'?t.repeatToken:reviewFilter==='ready'?!needsReview(t):
       reviewFilter==='time'?t.issue:reviewFilter==='cover'?!t.cover:true;
     const visible=(removedView?omitted:tasks).filter(t=>(removedView||((!only||needsReview(t)||!t.cover)&&matchesCategory(t))) &&
-      matches(t.mediaId,t.title,t.profileName,t.profileId));
+      matches(t.mediaId,t.title,platformName(t.platform),t.profileName,t.profileId));
     let previous='';
     const shown=panel.filter(visible);
     paginate(shown,t=>{
@@ -380,12 +408,12 @@ window.createStudioController = ({ api, notify, action }) => {
       const picture=slot!=null?'单图 '+covers.number(slot):t.cover?'独立单图':'';
       const actions=removedView?link('rv-restore','恢复任务',t.key):
         (r.actions||'')+link('inspect','预览',t.mediaId)+
-        (spread==='round' && targets.size>1?link('assign','改账号',t.mediaId):'')+
+        (spread!=='all' && (spread==='platform'?accountsByPlatform.get(t.platform)>1:targets.size>1)?link('assign','改账号',t.key):'')+
         link('rv-options','编辑',t.key)+link('rv-remove','移出',t.key);
       return `${r.heading||''}<div class="qs-entry cv-article rv-row" data-task="${esc(t.key)}">
         ${removedView?'':r.tick}<div class="qs-item">${badge('article',t.coverId)}<div class="qs-copy">
         <span class="qs-name" title="账号编号 ${esc(t.profileId)}">${esc(t.title)}</span>
-        ${sub([t.profileName,t.size+' 字'+structure(t.headingCount),picture].filter(Boolean).join(' · '))}
+        ${sub([platformName(t.platform),t.profileName,t.size+' 字'+structure(t.headingCount),picture].filter(Boolean).join(' · '))}
         ${problems.length?issueTags(problems):''}
         ${t.repeatToken?row(link('rv-record','重复记录',t.key)+
           (pendingRepeat(t)?link('rv-allow-one','仍然发布',t.key):link('rv-revoke','撤回允许',t.key))):''}</div></div>
@@ -446,7 +474,7 @@ window.createStudioController = ({ api, notify, action }) => {
         const prev=task.previous;
         const prior=prev?'<p>历史任务 #'+prev.id+' · '+(prev.scheduledAt?scheduledNames:jobNames)[prev.state]+
           '</p>'+sub('最后更新 '+date(prev.updated)+(prev.scheduledAt?' · 定时 '+timing.format(prev.scheduledAt).replace('T',' '):'')):'';
-        return openModal('重复记录','<div class="qs-full"><strong>'+esc(task.title)+'</strong>'+sub(task.profileName)+
+        return openModal('重复记录','<div class="qs-full"><strong>'+esc(task.title)+'</strong>'+sub(platformName(task.platform)+' · '+task.profileName)+
           (task.sameBatch?'<p>本计划中已选过相同标题和正文的稿件。</p>':'')+prior+
           sub('继续发布将新增一条任务。')+'</div>',btn('dismiss','返回核对'));
       }
@@ -509,7 +537,7 @@ window.createStudioController = ({ api, notify, action }) => {
     page=Math.min(page,Math.max(0,Math.ceil(data.length/pageSize)-1));
     get('cal-list').innerHTML=(data.slice(page*pageSize,(page+1)*pageSize).map(x=>
       `<div class="qs-entry"><div class="sc-clock">${timing.format(x.scheduledAt).slice(5).replace('T',' ')}</div>
-        <div class="qs-copy"><span class="qs-name">${esc(x.title)}</span>${sub(x.profileName+' · '+x.profileId.slice(0,8))}</div>
+        <div class="qs-copy"><span class="qs-name">${esc(x.title)}</span>${sub(platformName(x.platform)+' · '+x.profileName+' · '+x.profileId.slice(0,8))}</div>
         ${jobStatus(x)}<div class="qs-actions">${timeActions(x)}${link('open','查看账号',x.profileId)}${link('batch-detail','查看计划',x.batch)}</div></div>`
     ).join('') || empty('暂无排期')) + paging(data.length);
   }
@@ -521,7 +549,7 @@ window.createStudioController = ({ api, notify, action }) => {
       (failed||unknown?link('job-options','更多',x.id):link('open','查看账号',x.profileId));
     const reason=unknown?'未收到有效回执，未自动重发。':failed?x.needsCover?'此账号需要封面。':x.note:'';
     return `<div class="qs-entry pv-job"><div class="qs-copy"><span class="qs-name">${esc(x.title)}</span>
-      ${sub([x.profileName,when].filter(Boolean).join(' · '))}${reason?sub(reason):''}</div>
+      ${sub([platformName(x.platform),x.profileName,when].filter(Boolean).join(' · '))}${reason?sub(reason):''}</div>
       <span title="${esc(x.receipt||'')}">${jobStatus(x)}</span><div class="qs-actions">${tools}</div></div>`;
   }
   async function history() {
@@ -673,10 +701,10 @@ window.createStudioController = ({ api, notify, action }) => {
       btn('dismiss','取消') + primary('save',tune ? '保存本次调整' : '保存到素材库'), { item:x,tune,before:edits.get(id) });
     if (article) {
       coverControl();
+      const limit=tune ? preparedArticles().find(x=>x.id===id)?.titleLimit ?? TITLE_LIMIT : TITLE_LIMIT;
       const updateSize=()=>{
         const n=titleLength(get('title-input').value);
         const counter=get('title-count');
-        const limit=tune ? platforms[platform].titleLimit : TITLE_LIMIT;
         const invalid=n<2 || n>limit;
         counter.classList.toggle('cv-error',invalid && (n>0 || !!id));
         counter.textContent=n+' / '+limit+(invalid && (n>0 || !!id)?' · 发布前请调整':'');
@@ -798,9 +826,9 @@ window.createStudioController = ({ api, notify, action }) => {
   }
 
   function options(text = '') {
-    const matches = [...targets].map(id => accounts.get(id)).filter(p =>
-      [p.name, p.notes, p.id].join(' ').toLowerCase().includes(text.trim().toLowerCase()));
-    get('options').innerHTML = matches.slice(0,100).map(p => btn('choose',esc(p.name) + ' · ' + p.id.slice(0,8),
+    const matches = selectedAccounts().filter(p => (spread!=='platform' || p.platform===modal.platform) &&
+      [platformName(p.platform),p.name,p.notes,p.id].join(' ').toLowerCase().includes(text.trim().toLowerCase()));
+    get('options').innerHTML = matches.slice(0,100).map(p => btn('choose',logo(p.platform)+esc(p.name) + ' · ' + p.id.slice(0,8),
       '', attr(p.id) + ` aria-pressed="${p.id === modal.profileId}"`)).join('') +
       (matches.length > 100 ? sub('仅显示前 100 个账号，请搜索缩小范围。') : !matches.length ? sub('未找到账号') : '');
   }
@@ -819,13 +847,13 @@ window.createStudioController = ({ api, notify, action }) => {
     const name=platformName(report.platform);
     const steps = { navigation:'进入页面', prepare:'准备稿件', submit:'等待平台回执' };
     const stages = {
-      'find-schedule':'未找到平台定时入口','open-schedule':'打开平台定时弹窗','set-schedule':'选择定时日期和时间',
+      'find-schedule':'未找到平台定时入口','open-schedule':'打开平台定时设置','set-schedule':'选择定时日期和时间',
       'verify-schedule':'核对平台时间','confirm-schedule':'提交定时任务','schedule-receipt':'等待平台定时回执',
       'existing-draft':'已有稿件保护，未提交', 'cover-required':'此页面要求封面，未提交',
       'check-headings':'正文或标题层级与核对稿不一致', 'check-body':'正文与核对稿不一致',
       'fill-title':'填写标题', 'fill-body':'填写正文', 'check-cover':'核对封面模式',
       'set-ai-declaration':'设置'+name+' AI 声明','verify-ai-declaration':'核对'+name+' AI 声明',
-      'open-cover':'打开封面弹窗','upload-cover':'等待封面上传','check-cover-preview':'等待裁剪预览',
+      'open-cover':'打开封面弹窗','select-cover':'选择已上传的单图','upload-cover':'等待封面上传','check-cover-preview':'等待裁剪预览',
       'check-cover-confirm':'等待单图确认按钮','confirm-cover':'等待封面回显','check-cover-result':'核对已应用的封面',
       'check-publish':'核对发布条件',
       'open-preview':'打开文章预览','confirm-publish':'确认发布'
@@ -833,9 +861,9 @@ window.createStudioController = ({ api, notify, action }) => {
     const nav = report.navigation;
     const last = report.actions?.at(-1);
     const upload = report.page?.coverUpload;
-    const coverIssue = report.platform==='toutiao' && ['check-cover-confirm','check-cover-result'].includes(last?.step) && {
-      size:'封面尺寸不符合要求',upload:'头条提示上传失败',busy:'图片仍在处理',quantity:'选图数量异常',
-      disabled:'按钮不可用',missing:'未识别确认按钮',ambiguous:'弹窗或确认按钮不唯一',changed:'弹窗发生变化',
+    const coverIssue = report.platform==='toutiao' && ['upload-cover','check-cover-confirm','check-cover-result'].includes(last?.step) && {
+      'file-input':'未能交给本地上传控件',size:'封面尺寸不符合要求',upload:'头条提示上传失败',busy:'图片仍在处理',quantity:'选图数量异常',
+      empty:'图片已传入控件，头条未显示预览或确认操作',disabled:'按钮不可用',missing:'未识别确认按钮',ambiguous:'弹窗或确认按钮不唯一',changed:'弹窗发生变化',
       stale:'未检测到新图',pending:'确认后弹窗未关闭',result:'未检测到已应用的单图封面'
     }[last.reason];
     const bodyIssue = report.platform==='toutiao' && ['check-body','check-headings'].includes(last?.step) && {
@@ -1003,7 +1031,7 @@ window.createStudioController = ({ api, notify, action }) => {
         if (!job) return;
         const option=job.state==='verify'?link('resolve','更新本机状态',id):link('skip','取消此条',id);
         return openModal('任务详情','<div class="qs-full"><strong>'+esc(job.title)+'</strong>'+
-          sub(job.profileName+' · '+job.profileId.slice(0,8))+sub(job.state==='verify'?'结果未知，任务不会自动重发。':job.note)+'</div>',
+          sub(platformName(job.platform)+' · '+job.profileName+' · '+job.profileId.slice(0,8))+sub(job.state==='verify'?'结果未知，任务不会自动重发。':job.note)+'</div>',
           option+btn('collect','采集页面','button-secondary',attr(job.profileId))+
           btn('open','查看账号','button-secondary',attr(job.profileId)));
       }
@@ -1017,7 +1045,7 @@ window.createStudioController = ({ api, notify, action }) => {
       case 'retime': {
         const t=jobRows.get(Number(id));
         if (!t) throw new Error('请刷新任务。');
-        openModal('修改平台定时时间','<div class="qs-full"><strong>'+esc(t.title)+'</strong>'+sub(t.profileName+' · 北京时间')+'</div>'+
+        openModal('修改平台定时时间','<div class="qs-full"><strong>'+esc(t.title)+'</strong>'+sub(platformName(t.platform)+' · '+t.profileName+' · 北京时间')+'</div>'+
           `<label class="qs-field qs-full">新时间<input id="qs-retime" type="datetime-local" value="${timing.format(t.scheduledAt)}"></label>`+
           '<div class="qs-full">'+sub('失败任务改时后需重试。')+'</div>',
           btn('dismiss','取消')+primary('save-retime','保存时间'),{...t,batch:t.batch||batch});
@@ -1029,7 +1057,7 @@ window.createStudioController = ({ api, notify, action }) => {
       case 'sync-result': {
         const t=jobRows.get(Number(id));
         openModal('更新本机状态','<div class="qs-full"><strong>'+esc(t.title)+'</strong>'+
-          sub(t.profileName+' · '+timing.format(t.scheduledAt).replace('T',' '))+
+          sub(platformName(t.platform)+' · '+t.profileName+' · '+timing.format(t.scheduledAt).replace('T',' '))+
           sub('按平台实际结果标记，仅更新本机记录。')+'</div>',
           btn('dismiss','返回')+btn('withdrawn','标记已取消')+primary('published','标记已发布'),{id:t.id,batch:t.batch||batch});
         break;
@@ -1131,7 +1159,7 @@ window.createStudioController = ({ api, notify, action }) => {
       case 'all': for (const x of filtered) chosen().add(x.id); draw(); break;
       case 'clear':
         chosen().clear(); only = false;
-        if (step === 1) { overrides = {}; spread = 'round'; }
+        if (step===1) resetDestination(platform);
         else if (kind === 'article' && mode==='send') resetBatch();
         draw();
         break;
@@ -1143,27 +1171,28 @@ window.createStudioController = ({ api, notify, action }) => {
           if ([...picks.library].join()!==[...picks.article].join()) resetBatch();
           picks.article=new Set(picks.library);
         }
-        if (!accountsFor(platform).length && accounts.size) resetDestination(accounts.values().next().value.platform);
+        if (!accountsFor(platform).length && accounts.size) platform=accounts.values().next().value.platform;
         if (picks.article.size) show('send',1);
         break;
       case 'platform':
         if (step!==1 || platform===id || !Object.hasOwn(platforms,id)) return;
-        resetDestination(id);
+        platform=id;
         show('send',1);
         break;
-      case 'information': show('send',2); break;
+      case 'information':
+        if (targets.size && picks.article.size*distribution().width<=10000) show('send',2);
+        break;
       case 'timeline-clean': case 'timeline': {
         const all=preparedArticles();
         const clean=key==='timeline-clean';
         if (!all.length || !clean && all.some(x=>x.blocked)) return;
         skipped=new Set(clean?all.filter(x=>x.issues.length).map(x=>x.id):[]);
         if (skipped.size===all.length) return;
-        if (!platforms[platform].scheduling) return makePreview();
         await panel.refresh(); show('send',3); break;
       }
       case 'to-step': case 'back': {
         // Back navigation never runs form validation or starts a preview.
-        const next=key==='back'?(step===4 && !platforms[platform].scheduling ? 2 : step-1):Number(id);
+        const next=key==='back'?step-1:Number(id);
         if (mode==='send' && next>=0 && next<step) show('send',next);
         break;
       }
@@ -1174,7 +1203,7 @@ window.createStudioController = ({ api, notify, action }) => {
         break;
       }
       case 'assign': {
-        const task = preview.tasks.find(t => t.mediaId === id);
+        const task = preview.tasks.find(t => t.key === id);
         openModal('更换目标账号',`<input class="qs-full" type="search" id="qs-find" aria-label="搜索账号" placeholder="搜索账号名称、备注或编号">
           <div id="qs-options" class="qs-full"></div>`,link('restore-assignment','恢复轮流分配'),task);
         options();
@@ -1184,8 +1213,9 @@ window.createStudioController = ({ api, notify, action }) => {
       case 'choose': case 'restore-assignment': {
         const before = overrides;
         overrides = { ...before };
-        if (key === 'choose') overrides[modal.mediaId] = id;
-        else delete overrides[modal.mediaId];
+        const slot=preflight.slotKey(spread,modal.mediaId,modal.platform);
+        if (key === 'choose') overrides[slot] = id;
+        else delete overrides[slot];
         try { await makePreview(true); dialog.close(); }
         catch (err) { overrides = before; throw err; }
         break;
@@ -1216,9 +1246,10 @@ window.createStudioController = ({ api, notify, action }) => {
       }
       if (set === targets) {
         for (const [media, profile] of Object.entries(overrides)) if (profile === id) delete overrides[media];
-        if (targets.size < 2) spread = 'round';
+        syncSpread();
       } else if (set === picks.article) {
         delete overrides[id];
+        for(const key of Object.keys(platforms)) delete overrides[preflight.slotKey('platform',id,key)];
         edits.delete(id);
         // Removing every row is reversible inside the picker. Keep plan
         // metadata and account settings until the user explicitly resets.
@@ -1270,12 +1301,16 @@ window.createStudioController = ({ api, notify, action }) => {
         case 'qs-cover': return selectCovers([...field.files]);
         case 'qs-repair-all': return repairView();
         case 'qs-topics': addTopics = field.checked; break;
-        case 'qs-'+platform+'-ai': ai = field.checked; return;
+        case 'qs-toutiao-ai': ai.toutiao=field.checked; return;
+        case 'qs-baijiahao-ai': ai.baijiahao=field.checked; return;
         case 'qs-spread': {
-          const previous = spread;
-          spread = field.value;
+          const previous = {spread,overrides,explicitSpread};
+          spread=field.value;
+          explicitSpread=true;
+          overrides={};
+          if (step===1) break;
           try { return await makePreview(); }
-          catch (error) { spread = previous; draw(); throw error; }
+          catch (error) { ({spread,overrides,explicitSpread}=previous); draw(); throw error; }
         }
         default: return;
       }
@@ -1286,7 +1321,7 @@ window.createStudioController = ({ api, notify, action }) => {
   return {
     render(currentPage, profiles) {
       if (currentPage !== 'publishing') { active = false; historyToken++; return; }
-      const signature = JSON.stringify(profiles.map(p => [p.id,p.name,p.notes]));
+      const signature = JSON.stringify(profiles.map(p => [p.id,p.name,p.notes,p.platformId,p.startUrl]));
       if (active && lastProfiles === signature) return;
       active = true;
       lastProfiles = signature;

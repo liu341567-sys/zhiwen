@@ -14,12 +14,13 @@ function sameTime(value, at) {
 
 // Only use timer fields already present in the exact publish POST's form.
 // Never ask for a body, decode unrelated fields, or keep the values.
-function sentTime(request,at) {
+function sentTime(request,at,includePublishTime=false) {
   if (at==null || !request.postData) return 'unknown';
   const type=request.headers?.['Content-Type'] ?? request.headers?.['content-type'] ?? '';
   if (!/^application\/x-www-form-urlencoded(?:;|$)/i.test(type)) return 'unknown';
   let found=false;
-  for (const match of request.postData.matchAll(/(?:^|&)(timer_time|schedule_time|scheduled_at|timer_publish_time|timed_publish_time)=([^&]*)/g)) {
+  for (const match of request.postData.matchAll(/(?:^|&)(timer_time|schedule_time|scheduled_at|timer_publish_time|timed_publish_time|publish_time)=([^&]*)/g)) {
+    if (match[1]==='publish_time' && !includePublishTime) continue;
     if (match[2].length>100) return 'different';
     try {
       if (!sameTime(decodeURIComponent(match[2].replace(/\+/g,' ')),at)) return 'different';
@@ -27,6 +28,25 @@ function sentTime(request,at) {
     found=true;
   }
   return found?'matched':'unknown';
+}
+
+function verifyTimer(records,at,sent) {
+  let state='accepted';
+  if (at!==null) {
+    if (sent==='different') return 'conflict';
+    const values=[];
+    for (const info of records) {
+      if ([false,0,'0','false'].includes(info.is_scheduled) || [false,0,'0','false'].includes(info.timer_status) ||
+          /^(published|immediate|publish)$/i.test(info.status)) return 'conflict';
+      for (const key of timeFields) if (Object.hasOwn(info,key)) values.push(info[key]);
+      if (([true,1,'1'].includes(info.timer_status) || [true,1,'1'].includes(info.is_scheduled) || info.status==='scheduled') && info.publish_time!=null)
+        values.push(info.publish_time);
+    }
+    if (values.some(value=>!sameTime(value,at))) return 'conflict';
+    if (!values.length && sent!=='matched') return 'no-time';
+    state=values.length?'confirmed':'form-confirmed';
+  }
+  return state;
 }
 
 function inspectReceipt(raw,at=null,sent='unknown') {
@@ -43,21 +63,8 @@ function inspectReceipt(raw,at=null,sent='unknown') {
   const records=[result,result.ret,result.data].filter(v=>v && typeof v==='object');
   if (records.some(info=>[false,0,'0','false'].includes(info.success) ||
       /^(fail(ed|ure)?|error|cancel(l)?ed|draft|rejected)$/i.test(info.status))) return {state:'rejected'};
-  let state='accepted';
-  if (at!==null) {
-    if (sent==='different') return {state:'conflict'};
-    const values=[];
-    for (const info of records) {
-      if ([false,0,'0','false'].includes(info.is_scheduled) ||
-          /^(published|immediate|publish)$/i.test(info.status)) return {state:'conflict'};
-      for (const key of timeFields) if (Object.hasOwn(info,key)) values.push(info[key]);
-      if (([true,1,'1'].includes(info.is_scheduled) || info.status==='scheduled') && info.publish_time!=null)
-        values.push(info.publish_time);
-    }
-    if (values.some(value=>!sameTime(value,at))) return {state:'conflict'};
-    if (!values.length && sent!=='matched') return {state:'no-time'};
-    state=values.length?'confirmed':'form-confirmed';
-  }
+  const state=verifyTimer(records,at,sent);
+  if (state==='conflict' || state==='no-time') return {state};
   const id=result.ret?.article_id ?? result.data?.article_id;
   return {state,receipt:(typeof id==='string' || Number.isSafeInteger(id)) && /^[a-zA-Z0-9_-]{1,64}$/.test(id)
     ? '百家号稿件 '+id : '百家号发布接口已接收'};
@@ -79,7 +86,7 @@ function isPublish(raw) {
 
 // The request and response must share a Chromium request id in this hidden
 // window after the durable submitting marker. A redirect is never a receipt.
-async function watchReceipt(wc,scheduledAt, { match=isPublish, acceptPost=()=>true, parse=inspectReceipt }={}) {
+async function watchReceipt(wc,scheduledAt, { match=isPublish, acceptPost=()=>true, parse=inspectReceipt, includePublishTime=false }={}) {
   const dev=wc.debugger;
   const requests=new Map();
   const summary={api:'none',form:'unknown'};
@@ -119,8 +126,8 @@ async function watchReceipt(wc,scheduledAt, { match=isPublish, acceptPost=()=>tr
     if (method==='Network.requestWillBeSent') {
       if (requests.has(id)) requests.get(id).done=true;
       requests.delete(id);
-      if (data.request.method!=='POST' || !match(data.request.url) || !acceptPost(data.request)) return;
-      const sent=sentTime(data.request,scheduledAt);
+      if (data.request.method!=='POST' || !match(data.request.url) || !acceptPost(data.request,scheduledAt)) return;
+      const sent=sentTime(data.request,scheduledAt,includePublishTime);
       summary.form=sent;
       summary.api='pending';
       if (sent==='different') return finish({state:'conflict'});
@@ -163,4 +170,4 @@ async function watchReceipt(wc,scheduledAt, { match=isPublish, acceptPost=()=>tr
   }};
 }
 
-module.exports={readReceipt,watchReceipt,inspectReceipt,sentTime};
+module.exports={readReceipt,watchReceipt,inspectReceipt,sentTime,verifyTimer};

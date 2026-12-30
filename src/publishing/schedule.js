@@ -21,14 +21,15 @@
     if (!Number.isInteger(n) || n<min || n>max) throw new Error(msg);
     return n;
   }
-  function problem(at,now=Date.now()) {
+  const leadHours=platform=>platform==='toutiao'?2:1;
+  function problem(at,now=Date.now(),platform) {
     if (!Number.isSafeInteger(at) || at%minute) return '定时时间无效';
-    if (at < now + hour) return '距现在不足 1 小时';
+    if (at < now + leadHours(platform)*hour) return '距现在不足 '+leadHours(platform)+' 小时';
     if (at > now + 7*day) return '超出 7 天预检范围';
     return '';
   }
-  function validate(at,now) {
-    const error = problem(at,now);
+  function validate(at,now,platform) {
+    const error = problem(at,now,platform);
     if (error) throw new Error(error + '，请重新排期。');
   }
   function sequence(rule) {
@@ -89,7 +90,7 @@
     for (const t of reserved) occupied.add(add(t));
     for (const task of tasks) {
       const key = add(task);
-      task.issue = problem(task.scheduledAt,now);
+      task.issue = problem(task.scheduledAt,now,task.platform);
       if (occupied.has(key)) report(task,'与已有任务时间冲突');
       if (same.has(key) && !allowTogether) {
         report(task,'同账号时间重复');
@@ -113,7 +114,7 @@
       const stream = rule.scope === 'account' ? t.profileId : 'all';
       if (!streams.has(stream)) streams.set(stream,sequence(rule));
       const proposed = streams.get(stream)();
-      t.timeKey = spread === 'all' ? t.mediaId+'@'+t.profileId : t.mediaId;
+      t.timeKey = spread==='all' ? t.mediaId+'@'+t.profileId : spread==='platform' ? t.mediaId+'@'+t.platform : t.mediaId;
       t.locked = Object.hasOwn(pins,t.timeKey);
       t.scheduledAt = t.locked ? parse(pins[t.timeKey]) : proposed;
       t.scheduleCap = cap;
@@ -136,7 +137,7 @@
     }
     for(const t of removed) {
       const id=streamKey(rule,t)+'|'+t.scheduledAt;
-      if(!occupied.has(id) && !problem(t.scheduledAt,now)) { add(t); occupied.add(id); }
+      if(!occupied.has(id) && !problem(t.scheduledAt,now,t.platform)) { add(t); occupied.add(id); }
     }
     for(const t of tasks) if(!t.locked) add(t);
     for(const slots of free.values()) slots.sort((a,b)=>b-a);
@@ -144,8 +145,8 @@
       if(t.locked) continue;
       const slots=free.get(streamKey(rule,t));
       let at=slots.pop();
-      while(at<t.scheduledAt && busy.has(t.profileId+'|'+at)) at=slots.pop();
-      if(at<t.scheduledAt && !problem(at,now)) changes[t.timeKey]=format(at);
+      while(at<t.scheduledAt && (busy.has(t.profileId+'|'+at) || problem(at,now,t.platform))) at=slots.pop();
+      if(at<t.scheduledAt) changes[t.timeKey]=format(at);
     }
     return changes;
   }
@@ -179,12 +180,12 @@
     };
     const move=[];
     for(const t of pending.sort((a,b)=>a.scheduledAt-b.scheduledAt)) {
-      if(!problem(t.scheduledAt,now) && available(t,t.scheduledAt)) mark(t,t.scheduledAt);
+      if(!problem(t.scheduledAt,now,t.platform) && available(t,t.scheduledAt)) mark(t,t.scheduledAt);
       else move.push(t);
     }
     const cursors=new Map();
-    const floor=Math.ceil((now+hour+5*minute)/(5*minute))*5*minute;
     for(const t of move) {
+      const floor=Math.ceil((now+leadHours(t.platform)*hour+5*minute)/(5*minute))*5*minute;
       const k=streamKey(rule,t);
       if(!cursors.has(k)) {
         const next=sequence(rule);
@@ -206,7 +207,7 @@
     }
     return changes;
   }
-  const api = { compact,postpone,assign,check,validate,problem,format,date,weekday,parse,minute,hour,day };
+  const api = { leadHours,compact,postpone,assign,check,validate,problem,format,date,weekday,parse,minute,hour,day };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else window.qiyeSchedule = api;
 })();

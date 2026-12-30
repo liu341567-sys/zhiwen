@@ -10,6 +10,7 @@ const { _electron }=require('playwright-core');
 const { ProfileStore,partitionFor }=require('../src/profile-store');
 const { partition }=require('../src/publishing/editor-session');
 const { Studio }=require('../src/publishing/store');
+const timing=require('../src/publishing/schedule');
 const { editors }=require('../src/publishing/plan');
 const root=path.resolve(__dirname, '..');
 const directory=fs.mkdtempSync(path.join(os.tmpdir(),'qiye-toutiao-'));
@@ -20,6 +21,26 @@ const store=new Studio(path.join(directory,'studio-v2.sqlite'));
 const articles=['春日游记','夏日游记'].map(title=>({kind:'article',title,body:'一段旅程\nPRIVATE_BODY <示例>',headings:[{line:0,level:2}]}));
 store.save(articles);
 store.close();
+
+const date=timing.date(Date.now()+2*timing.day);
+const at=timing.parse(date+'T14:00');
+const baijiahao=`<!doctype html><meta charset="utf-8">
+<div class="input-box"><textarea maxlength="64"></textarea></div>
+<div class="edui-editor"><iframe srcdoc="<body class=news-editor-pc contenteditable=true></body>"></iframe></div>
+<label class="cheetah-radio-wrapper"><input type="radio" name="mode">无图</label>
+<label class="cheetah-checkbox-wrapper"><input type="checkbox" id="declare">采用 AI 生成内容</label>
+<div class="editor-component-operator">
+  <button onclick="document.querySelector('.cheetah-modal').hidden=false">定时发布</button>
+  <button onclick="fetch('/wrong',{method:'POST'})">发布</button>
+</div>
+<div class="cheetah-modal" hidden>定时发布<input type="datetime-local"><button onclick="send()">定时发布</button></div>
+<script>
+  function send(){
+    const time=document.querySelector('[type=datetime-local]').value;
+    fetch('/pcui/article/publish',{method:'POST',body:new URLSearchParams({timer_time:time,save:1,
+      test:JSON.stringify({ai:document.getElementById('declare').checked,time})})});
+  }
+</script>`;
 
 const editor=`<!doctype html><meta charset="utf-8">
 <style>.ProseMirror,.article-cover-add {min-height:35px} img{width:40px}</style>
@@ -81,7 +102,7 @@ const editor=`<!doctype html><meta charset="utf-8">
       drawer.innerHTML='<div class="byte-drawer mp-ic-img-drawer">'+
         '<div class="byte-tabs-header-title">上传图片</div><div class="upload-image-panel">'+
         '<button>扫码上传<input type="file" hidden></button>'+
-        '<button data-e2e="image-upload">本地上传<input type="file" hidden accept="image/*"></button>'+
+        '<div data-e2e="image-upload"><button>本地上传</button><input type="file" hidden accept="image/*"></div>'+
         '<div class="pic-select-image-item"><div class="img-wrap"></div></div></div></div>'+
         '<div class="confirm-btns"><button>取消</button>'+
         (window.test==='cover-role'?'<div role="button" aria-disabled="true">完成</div>':'<button disabled>确定（0/1）</button>')+'</div>';
@@ -92,8 +113,18 @@ const editor=`<!doctype html><meta charset="utf-8">
       action.firstElementChild.onclick=unexpected;
       drawer.querySelector('input').onchange=unexpected;
       const local=drawer.querySelector('[data-e2e="image-upload"] input');
-      let uploads=0, clicks=0;
-      local.onchange=()=>{
+      let uploads=0, clicks=0, active=false;
+      // The drawer ignores a synthetic change or a file set before activation.
+      ok.hidden=true;
+      drawer.querySelector('[data-e2e="image-upload"] button').onclick=()=>{
+        if (active) return unexpected();
+        active=true;
+        if (window.test==='cover-wrong-input') drawer.querySelector('input').click();
+        else if (window.test!=='cover-resident') local.click();
+      };
+      local.onchange=e=>{
+        if(!active || !e.isTrusted) return;
+        ok.hidden=false;
         if (++uploads!==1) return unexpected();
         const file=local.files[0];
         cover=file.type;src=URL.createObjectURL(file);
@@ -107,6 +138,15 @@ const editor=`<!doctype html><meta charset="utf-8">
           ok.disabled=false;
           ok.setAttribute('aria-disabled','false');
           if (window.test!=='cover-role') ok.textContent='确定（1/1）';
+          if (window.test==='cover-select') {
+            ok.disabled=true;
+            ok.textContent='确定（0/1）';
+            img.onclick=()=>{
+              img.onclick=unexpected;
+              ok.disabled=false;
+              ok.textContent='确定（1/1）';
+            };
+          }
           if (window.test==='cover-ambiguous') {
             const extra=ok.cloneNode(true);
             extra.onclick=unexpected;
@@ -142,7 +182,46 @@ const editor=`<!doctype html><meta charset="utf-8">
       const img=new Image();img.src=src;add.replaceWith(img);drawer.remove();
     };
   };
-  document.getElementById('schedule').onclick=()=>send({save:1,unexpected:1});
+  document.getElementById('schedule').onclick=()=>{
+    if (!window.test.startsWith('timer')) return send({save:1,unexpected:1});
+    const modal=document.createElement('div');
+    const inline=window.test!=='timer-direct';
+    modal.className=inline?'editor-footer':'byte-modal';
+    document.getElementById('preview').hidden=true;
+    modal.innerHTML='定时发布<div class="common-timing-picker"><span class="publish-time"></span></div>'+
+      '<button class="byte-btn-primary">'+(window.test==='timer-direct'?'定时发布':'预览并定时发布')+'</button>';
+    document.body.append(modal);
+    const values=['${+date.slice(5,7)}月${+date.slice(8)}日','14','00'];
+    const selected=[];
+    ['day','hour','minute'].forEach((field,i)=>{
+      const control=document.createElement('div');
+      control.className='byte-select '+field+'-select';
+      control.innerHTML='<span class="byte-select-view">请选择</span>';
+      modal.querySelector('.common-timing-picker').append(control);
+      const view=control.firstElementChild;
+      view.onclick=()=>{
+        const menu=document.createElement('div');
+        menu.className='byte-select-popup';
+        menu.innerHTML='<div class="byte-select-popup-inner"><div class="byte-select-option">无效</div>'+
+          '<div class="byte-select-option">'+values[i]+'</div></div>';
+        document.body.append(menu);
+        menu.querySelector('.byte-select-option').onclick=()=>send({save:1,unexpected:1});
+        menu.firstElementChild.lastElementChild.onclick=()=>{
+          view.innerText=values[i]; selected.push(values[i]); menu.remove();
+          if (i===2) modal.querySelector('.publish-time').innerText='将于 ${date} '+
+            (window.test==='timer-wrong'?'14:01':'14:00')+' 发布';
+        };
+      };
+    });
+    const submit=()=>send({save:1,timer_status:1,timer_time:${at/1000},type:'article',
+      test:JSON.stringify({selected,ai:quote.checked,cover,time:'${date}T14:00'})});
+    modal.querySelector('button').onclick=()=>{
+      if (window.test==='timer-direct') return submit();
+      modal.querySelector('button').remove();
+      document.body.insertAdjacentHTML('beforeend','<button>返回编辑</button><button id="confirm">确认发布</button>');
+      document.getElementById('confirm').onclick=submit;
+    };
+  };
   document.getElementById('preview').onclick=async()=>{
     await send({save:0,is_app_preview:1});
     const confirm=document.createElement('button');
@@ -166,29 +245,33 @@ async function run(){
   let page;
   const errors=[];
   try {
-    await app.evaluate(async ({session},{entry,editor,partitions})=>{
+    await app.evaluate(async ({session},{entry,editor,partitions,baijiahao,bjhEntry})=>{
       globalThis.scenario={name:'normal',posts:[],previews:0,collectorPosts:0};
       for(const [i,{account,worker}] of partitions.entries()) {
         const own=session.fromPartition(account);
-        await own.cookies.set({url:entry,name:'PRIVATE_TT',value:'PRIVATE_'+i});
+        await own.cookies.set({url:i===2?bjhEntry:entry,name:'PRIVATE_TT',value:'PRIVATE_'+i});
         for(const s of [own,session.fromPartition(worker,{cache:false})]) {
           s.protocol.handle('https',async req=>{
             const test=globalThis.scenario;
             if (req.method==='POST') {
               if (s===own) test.collectorPosts++;
               const params=new URLSearchParams(await req.text());
+              if (i===2) {
+                test.posts.push({i,...JSON.parse(params.get('test')||'{}')});
+                return Response.json({errno:0,ret:{article_id:'54321',timer_time:params.get('timer_time')}});
+              }
               if (params.get('save')==='1') {
                 test.posts.push({i,...JSON.parse(params.get('test')||'{}')});
                 if (test.name==='lost') return Response.json({code:0,data:{draft_id:'123'}});
               } else test.previews++;
               return Response.json({code:0,data:{pgc_id:'12345678901234567890'}});
             }
-            const html=req.url.startsWith(entry) ? editor.replace('<script>','<script>window.test='+JSON.stringify(test.name)+';') : '内容管理';
+            const html=req.url.startsWith(bjhEntry) ? baijiahao : req.url.startsWith(entry) ? editor.replace('<script>','<script>window.test='+JSON.stringify(test.name)+';') : '内容管理';
             return new Response(html,{headers:{'Content-Type':'text/html;charset=UTF-8'}});
           });
         }
       }
-    },{editor,entry:editors.toutiao.url,partitions:[...tt,bjh].map(a=>({account:partitionFor(a.id),worker:partition(a.id)}))});
+    },{editor,baijiahao,bjhEntry:editors.baijiahao.url,entry:editors.toutiao.url,partitions:[...tt,bjh].map(a=>({account:partitionFor(a.id),worker:partition(a.id)}))});
     for(let n=0;n<200&&!page;n++){
       page=app.windows().find(p=>p.url().endsWith('/renderer/index.html'));
       if(!page) await new Promise(resolve=>setTimeout(resolve,50));
@@ -216,10 +299,15 @@ async function run(){
     assert.equal(await page.locator('[data-pick]').count(),1);
     await page.locator('[data-pick]').first().check();
     await press('platform','toutiao');
-    assert.ok(await button('information').isDisabled());
+    assert.ok(await button('information').isEnabled());
     assert.equal(await page.locator('[data-pick]').count(),2);
     assert.equal(await page.locator('[data-pick="'+bjh.id+'"]').count(),0);
     await page.check('#qs-page');
+    await idle();
+    assert.equal(await page.inputValue('#qs-spread'),'platform');
+    await page.check('#qs-only');
+    assert.equal(await page.locator('[data-pick]:checked').count(),3);
+    await page.uncheck('#qs-only');
     await press('information');
     assert.match(await page.locator('#qs-head').innerText(),/2–30/);
     assert.match(await page.locator('#qs-head').innerText(),/头条可能统一小标题样式/);
@@ -231,27 +319,39 @@ async function run(){
     const [chooser]=await Promise.all([page.waitForEvent('filechooser'),press('cover-default')]);
     await chooser.setFiles(path.join(root,'src/assets/qiye.png'));
     await page.locator('.cv-picture').waitFor();
-    await press('back');
-    await press('platform','baijiahao');
-    await page.check('#qs-page');
-    await press('information');
     assert.equal(await page.isChecked('#qs-baijiahao-ai'),false);
     assert.match(await page.locator('#qs-head').innerText(),/2–64/);
-    assert.doesNotMatch(await page.locator('#qs-head').innerText(),/头条可能统一小标题样式/);
+    await press('timeline');
+    await press('sc-mode','interval');
+    await press('review');
+    const rowsCount=async n=>assert.equal(await page.locator('.rv-row').count(),n);
+    await rowsCount(4);
+    await press('assign');
+    assert.equal(await page.locator('#qs-options button').count(),2);
+    await press('dismiss');
+    for (const [choice,n] of [['all',6],['round',2],['platform',4]]) {
+      await page.selectOption('#qs-spread',choice);
+      await idle();
+      await rowsCount(n);
+    }
     await press('back');
+    await press('sc-mode','now');
+    await press('back');await press('back');
+    await press('platform','baijiahao');
+    await page.uncheck('#qs-page');
     await press('platform','toutiao');
     await page.check('#qs-page');
     await press('information');
     await page.locator('.cv-picture').waitFor();
-    assert.equal(await page.isChecked('#qs-toutiao-ai'),false);
+    assert.equal(await page.isChecked('#qs-toutiao-ai'),true);
     await page.check('#qs-toutiao-ai');
-    await press('timeline');
+    await press('timeline');await press('review');
     assert.equal(await page.locator('.rv-row').count(),2);
-    assert.doesNotMatch(await page.locator('#qs-steps').innerText(),/排期/);
+    assert.match(await page.locator('#qs-steps').innerText(),/排期/);
     assert.match(await page.locator('#qs-head').innerText(),/今日头条.*AI 声明已开启/s);
-    await press('back');
+    await press('back');await press('back');
     assert.ok(await page.isChecked('#qs-toutiao-ai'));
-    await press('timeline');
+    await press('timeline');await press('review');
     await press('confirm');
     const [plan]=(await studio('batches')).batches;
     const rows=await finished(plan.id);
@@ -275,6 +375,38 @@ async function run(){
     }
 
     assert.match(await page.locator('.pv-record').first().innerText(),/今日头条/);
+    const cover=await studio('cover',new Uint8Array(fs.readFileSync(path.join(root,'src/assets/qiye.png'))));
+    for (const scenario of ['timer','timer-wrong','timer-direct']) {
+      await app.evaluate((_,key)=>{globalThis.scenario.name=key;},scenario);
+      const mixed=scenario==='timer', mismatch=scenario==='timer-wrong';
+      const [id]=await studio('save',[{kind:'article',body:'正文',title:'定时测试'+scenario,cover:mixed?'':cover}]);
+      const schedule={mode:'once',scope:'account',time:'14:00',date,cap:0};
+      const before=await current();
+      const {id:batch}=await studio('preview',{articles:[{id,revision:1}],accounts:mixed?[bjh.id,tt[0].id]:[tt[1].id],
+        mode:'platform',schedule,...(mixed?{baijiahaoAI:true}:{}),toutiaoAI:false});
+      await studio('confirm',batch);
+      const tasks=await finished(batch),after=await current();
+      assert.deepEqual(tasks.map(j=>j.state),mismatch?['blocked']:mixed?['scheduled','scheduled']:['scheduled'],JSON.stringify(tasks));
+      assert.deepEqual(tasks.map(j=>j.platform),mixed?['baijiahao','toutiao']:['toutiao']);
+      assert.equal(after.previews,before.previews);
+      const sent=after.posts.slice(before.posts.length);
+      assert.equal(sent.length,mismatch?0:tasks.length);
+      if (mismatch) {
+        const report=await studio('report',tasks[0].id);
+        assert.equal(report.actions.at(-1).step,'verify-schedule');
+        assert.equal(report.page.scheduleCount,0);
+        assert.deepEqual(report.page.schedulePicker,{inline:true,preview:1,day:1,hour:1,minute:1,summary:1});
+        await studio('control',{action:'skip',batch,id:tasks[0].id});
+      }
+      for (const post of sent) {
+        assert.equal(post.time,date+'T14:00');
+        assert.equal(post.ai,post.i===2);
+        if (post.i!==2) {
+          assert.equal(post.selected.join(' '),+date.slice(5,7)+'月'+ +date.slice(8)+'日 14 00');
+          if (!mixed) assert.equal(post.cover,'image/jpeg');
+        }
+      }
+    }
     const sections={kind:'article',body:'第一个小标题\nPRIVATE_A\n\n第二个小标题\nPRIVATE_B\n末节\nPRIVATE_C',
       headings:[{line:0,level:2},{line:3,level:3},{line:5,level:6}]};
     const mismatches={flatten:'missing-heading',moved:'missing-heading',mutated:'text',missing:'count',
@@ -340,8 +472,7 @@ async function run(){
         assert.equal(after.at(-1).prior,null);
       }
     }
-    const cover=await studio('cover',new Uint8Array(fs.readFileSync(path.join(root,'src/assets/qiye.png'))));
-    for (const [test,reason] of [['count'],['role'],['error','size'],['ambiguous','ambiguous'],['missing','result']]) {
+    for (const [test,reason] of [['count'],['role'],['select'],['resident'],['wrong-input','file-input'],['error','size'],['ambiguous','ambiguous'],['missing','result']]) {
       await app.evaluate((_,key)=>{globalThis.scenario.name='cover-'+key;},test);
       const [id]=await studio('save',[{...articles[0],title:'封面测试'+test,cover}]);
       const {id:batch}=await studio('preview',{articles:[{id,revision:1}],accounts:[tt[0].id],mode:'round',toutiaoAI:true});
@@ -377,6 +508,7 @@ async function run(){
         await press('plans');
       }
     }
+    await app.evaluate(()=>{ globalThis.scenario.name='timer'; });
     await press('collector');
     await page.fill('#qs-collector-search','今日头条');
     assert.equal(await page.locator('[data-do=collect]').count(),2);
@@ -391,11 +523,17 @@ async function run(){
     assert.equal(await collector.evaluate(()=>typeof window.browserAPI),'undefined');
     await collector.click('#preview');
     assert.equal(await collector.locator('button').filter({hasText:'确认发布'}).count(),0);
+    await collector.click('#schedule');
+    await collector.click('.common-timing-picker .hour-select .byte-select-view');
+    await collector.locator('.byte-select-option').last().click();
+    assert.equal(await collector.locator('.hour-select').innerText(),'14');
+    await collector.click('.editor-footer button');
+    assert.equal(await collector.locator('#confirm').count(),0);
     await collector.evaluate(()=>fetch('/mp/agw/article/publish',{method:'POST',body:'save=1'}).catch(()=>null));
     assert.equal((await current()).collectorPosts,0);
     await collector.close();
     assert.deepEqual(errors,[]);
-    console.log('Toutiao: platform switch, batch submit, isolated accounts, single cover actions, upload guards, retry, headings, AI, draft guard, uncertain receipt and collector passed.');
+    console.log('Toutiao: mixed accounts, platform timers, batch submit, isolated accounts, single cover actions, upload guards, retry, headings, AI, draft guard, uncertain receipt and collector passed.');
   } catch(err) {
     if(page) console.error(errors,(await page.locator('#qiye-studio').innerText({timeout:1000}).catch(()=>'' )).slice(-580));
     throw err;

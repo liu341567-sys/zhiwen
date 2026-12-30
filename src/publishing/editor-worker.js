@@ -5,6 +5,7 @@ const { platforms } = require('./preflight');
 const { inEmptyEditor } = require('./editor-session');
 const { waitForEditor, retryable } = require('./editor-navigation');
 const { inspectorFor } = require('./page-scripts');
+const { startWithCover, chooseCover } = require('./native-cover');
 const { prepare } = require('./article-form');
 const { watchReceipt } = require('./publish-receipt');
 const timing = require('./schedule');
@@ -21,7 +22,7 @@ async function deliverArticle(config, session, task, options) {
   if (task.platform && task.platform !== config.platform) throw new Error('任务平台与发布窗口不匹配。');
   if (!config.scheduling && task.scheduledAt != null) throw new Error('不支持此平台的定时任务。');
   const open = previous => {
-    if (task.scheduledAt != null) timing.validate(task.scheduledAt);
+    if (task.scheduledAt != null) timing.validate(task.scheduledAt,Date.now(),config.platform);
     return inEmptyEditor(session,task.profileId,options.signal,
       clean=>attemptEditor(config,clean,task,options,previous),config.platform);
   };
@@ -41,6 +42,7 @@ async function attemptEditor(config, session, task, { cover, signal, beforeSubmi
       webSecurity: true, webviewTag: false, backgroundThrottling: false, disableDialogs: true }
   });
   const wc = worker.webContents;
+  const cleanup=[];
   const started = Date.now();
   const navigation = {};
   let phase = 'navigation';
@@ -75,7 +77,7 @@ async function attemptEditor(config, session, task, { cover, signal, beforeSubmi
     const url = await Promise.race([waitForEditor(wc, entry, run, signal, navigation, config), interrupt]);
     phase = 'prepare';
     signal.throwIfAborted();
-    if (task.scheduledAt != null) timing.validate(task.scheduledAt);
+    if (task.scheduledAt != null) timing.validate(task.scheduledAt,Date.now(),config.platform);
     if (wc.getURL() !== url || wc.isLoadingMainFrame()) throw new Error('新建文章页已变化，已停止写入。');
     // Once the writer takes over, a navigation must never replay it, even
     // if the replacement page has the identical URL.
@@ -88,10 +90,18 @@ async function attemptEditor(config, session, task, { cover, signal, beforeSubmi
       });
     });
     const target = task.scheduledAt == null ? null : timing.format(task.scheduledAt);
-    const data = { url, title: task.title, body: task.body, headings:task.headings, jpeg: cover?.toString('base64'),
+    const native=platform==='toutiao' && !!cover;
+    const data = { url, title: task.title, body: task.body, headings:task.headings, jpeg: native || cover?.toString('base64'),
       target, name, declaration:config.declaration, ai:task[platform+'AI'] };
     const args = [inspectorCode, JSON.stringify(data), controls, openSchedule || 'null', config.createBody || 'null'];
-    const writing = run('(' + prepare + ')(' + args.join(',') + ')');
+    const writing = (async()=>{
+      if (!native) return run('(' + prepare + ')(' + args.join(',') + ')');
+      const initial=await run('('+startWithCover+')('+[prepare,...args].join(',')+')');
+      if (!initial?.needsCoverFile) return initial;
+      const mode=await chooseCover(wc,url,cover,signal,cleanup);
+      signal.throwIfAborted();
+      return run('globalThis.qiyeFinishCover('+JSON.stringify(mode)+')');
+    })();
     const ready = await bounded(Promise.race([writing,replaced]), target ? 135000 : 95000);
     if (ready?.occupied && !previous && wc.getURL() === url && !wc.isLoadingMainFrame()) {
       return { [reopen]:{ reason:'existing-draft', navigation } };
@@ -163,7 +173,12 @@ async function attemptEditor(config, session, task, { cover, signal, beforeSubmi
   } finally {
     clearTimeout(timer);
     signal.removeEventListener('abort', abort);
-    try { observe?.close(); } finally { if (!worker.isDestroyed()) worker.destroy(); }
+    try { observe?.close(); } finally {
+      if (!worker.isDestroyed()) worker.destroy();
+      for (const remove of cleanup) {
+        try { remove(); } catch { /* A file lock cannot change a posting result. */ }
+      }
+    }
   }
 }
 module.exports = { createWorker };

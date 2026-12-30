@@ -9,7 +9,7 @@
 3. 只想看定位结果时，点右上角「生成报告」。想记录操作顺序时，点「开始记录」，依次点击标题框、正文区和「选择封面」入口，然后点「停止并预览」。面板挡住控件时可以点「收起」。某个控件找不到就跳过，页面仍能生成报告。
 4. 核对预览，点「导出 JSON」或「复制报告」。可将 JSON 和你看到的报错一起发给排查人员，无需附上账号信息或原稿。退出采集窗口前请导出，关闭窗口或刷新会丢失本次手动记录。
 
-**今日头条**　先点「生成报告」即可检查标题框、正文、单图和「引用 AI」等控件。排查封面时可记录从「添加封面」到「上传图片」的操作，保持上传区打开再导出。采集器会拦截「预览并发布」和「确认发布」。页面报告文件名前缀为 `qiye-toutiao-page-`，后台任务报告为 `qiye-toutiao-task-`。
+**今日头条**　先点「生成报告」即可检查标题框、正文、单图和「引用 AI」等控件。排查封面时可记录从「添加封面」到「上传图片」的操作，保持上传区打开再导出。排查定时时可点「定时发布」，在页面底部选择日期、小时和分钟后直接导出。请勿提交。采集器会拦截「预览并发布」「预览并定时发布」和「确认发布」。0.3.57 起 `schedulePicker` 记录定时区位置、日期、小时、分钟、时间摘要与预览按钮的数量，不导出输入值。页面报告文件名前缀为 `qiye-toutiao-page-`，后台任务报告为 `qiye-toutiao-task-`。
 
 **采集定时弹窗**　从 0.3.45 开始，点「开始记录」，再点编辑页的「定时发布」。弹窗打开后选择日期、小时和分钟，保持弹窗打开，点采集器的「停止并预览」导出 JSON。无需点弹窗里的确认按钮。若弹窗始终没有出现，也可直接导出当时的报告。
 
@@ -32,7 +32,7 @@
 - `existing-draft` 表示页面存在其他内容或不能确定为空。0.3.46 起，发布时使用独立临时窗口。写入前发现其他内容会自动另开一个临时窗口，最多一次。若两个窗口仍有旧内容，请先保留原稿。可先导出诊断，再在百家号保存草稿并退出编辑后重试。写入后发现冲突时会停止。
 - `isolatedEditor` 为 `true` 表示使用了临时发布窗口。`draft.coverIndicators` 只说明检测到了图片、加载中的图片或背景图，不能据此确定是平台恢复的封面，报告不包含图片地址。
 - `cover-required` 表示该页面要求封面。若标题和正文都为 `empty` 且 `draft.cover` 为 `false`，编辑页在检查时已是空白。到「发布记录 → 详情」点「补封面」，选图并确认，即可继续原任务。0.3.41 已保存相应诊断的未提交任务也支持补图。批次已暂停时还需点「继续执行」。
-- 今日头条的 `upload-cover` 只表示已向本地上传框传入文件。`check-cover-confirm` 表示正在核对上传结果与单图操作，`confirm-cover` 表示点击了封面确认，和文章的 `confirm-publish` 是两个步骤。若确认后未关闭弹窗或未显示单张封面，0.3.56 起记录 `check-cover-result`。
+- 今日头条的 `upload-cover` 表示开始选择文件。`file-input` 表示未能确定本地控件或未能交付文件。下一步的 `method` 区分浏览器选择器与常驻文件框。`check-cover-confirm` 表示正在核对上传结果与单图操作，`select-cover` 表示尝试点选明确未选中的单张新图，`confirm-cover` 表示点击了封面确认，和文章的 `confirm-publish` 是两个步骤。若确认后未关闭弹窗或未显示单张封面，0.3.56 起记录 `check-cover-result`。
 - 在 0.3.56 及以后的报告中查看上述封面步骤的 `reason`。弹窗仍打开时，`page.coverUpload` 可显示识别到的确认控件数量、选图计数类型、可用状态、缩略图和已加载数量、处理状态及错误分类。没有缩略图记录并不能证明平台未接收文件。报告不包含图片、文件名、地址或弹窗原文。
 - `check-headings` 表示编辑器中的正文或标题层级与本次稿件不一致。先检查「核对任务 → 看全文」中的层级和平台实际支持的标题格式，核对平台作品记录后再处理。
 - 从 0.3.55 起，头条带小标题的稿件核对失败时查看 `check-headings`，普通正文查看 `check-body`。`reason` 区分段数、文字、小标题缺失、多余或层级异常、结构异常及意外媒体。`block` 从 1 开始，跳过空段。能解析段落时会记录原稿和编辑器各自的非空段数、小标题数，能定位到单段时还会记录该段的期望级别和实际级别（0 代表普通段落）。这些字段不含稿件原文，旧报告无法回填。
@@ -78,3 +78,4 @@
 - 今日头条文章控件与正式提交标志参考 [PostBot](https://github.com/gitcoffee-os/postbot/blob/4796ca9ab5f58036a2870b01b2f1fa36a7153900/src/media/publisher/platform/article/toutiao.publisher.ts)、[公开编辑页测试样例](https://github.com/LiChangZheng10086/doyin_ai_video/blob/5be2f1a3b048fe6325ef17541b623f453aa7ab7b/src/lib/fixtures/toutiao-publish-page.html) 和 [media-publisher](https://github.com/xdh5/media-publisher/blob/132ac855b3eb28d2cc38908a355070b9f42a3b05/src/main/services/upLoad/ttApiResponses.js) 的页面与回执信息。栖页只操作平台页面，未接入外部发布服务。
 - 头条封面弹窗结构参考 [MatrixMedia](https://github.com/hanliang97/MatrixMedia/blob/8bac64538b2f58e2ceec2a137864844eb199cb0f/src/main/services/upLoad/wordControls.js#L247-L329) 和 [ai-ops-auto](https://github.com/PeterGuy326/ai-ops-auto/blob/0dcb36ffaaa04a3213977d50a6a17a0a6768ad61/src/ai_ops/publishers/toutiao.py#L52-L58) 的公开页面观察。
 - 运行 `npm run export:collector` 可在 `dist` 生成包含本地依赖及许可的独立脚本。`npm run test:studio` 使用模拟页面和临时环境测试发文、失败诊断、导出和脱敏。
+- 头条底部定时区、三项下拉菜单和预览流程参考 [QianFan-Sync 文章定时实现](https://github.com/DevilJie/QianFan-Sync/blob/cec7d48af2fdd4e93451f500a9e7dfb3e6a55768/backend/impl/toutiao/platform.py#L3052-L3209)。页面结构和账号权限以实际版本为准。

@@ -92,16 +92,16 @@ function mountRecorder(inspector, version, nativeWindow) {
   function targetOf(node) {
     if (!node?.closest || node === host || node.closest(inspector.sensitive)) return null;
     const dialog = node.closest(inspector.dialogSelector);
-    const timing = dialog && /定时(发布|发文)/.test(inspector.label(dialog));
+    const timing = inspector.timingPanel(dialog);
     // Calendar and time menus are often mounted in a portal outside the dialog.
-    if (node.closest('.cheetah-picker-dropdown,.ant-picker-dropdown,.cheetah-select-dropdown,.ant-select-dropdown,[role=listbox]') &&
-        inspector.dialogs().some(m=>/定时(发布|发文)/.test(inspector.label(m)))) {
+    if (node.closest('.cheetah-picker-dropdown,.ant-picker-dropdown,.cheetah-select-dropdown,.ant-select-dropdown,.byte-select-popup,[role=listbox]') &&
+        inspector.dialogs().some(inspector.timingPanel)) {
       const day = node.closest('[role=gridcell],td,.cheetah-picker-cell,.ant-picker-cell');
-      const option = node.closest('[role=option],li,.cheetah-select-item-option,.ant-select-item-option');
+      const option = node.closest('[role=option],li,.cheetah-select-item-option,.ant-select-item-option,.byte-select-option');
       if (day || option) return {el:day || option,role:day?'schedule-day':'schedule-option'};
     }
     const el = node.closest('button,a,[role=button],[role=tab],[role=radio],[role=checkbox],input,textarea,select,[contenteditable],label,' +
-      '.article-cover-add,.byte-tabs-header-title,.publish-btn,.cheetah-tabs-tab,.cheetah-upload-select,.coverUploaderView .container,#bjhNewsCover span,#bjhNewsCover div,[data-testid=publish-btn],[data-testid=schedule-btn],.cheetah-select-selector,.ant-select-selector,' +
+      '.article-cover-add,.byte-tabs-header-title,.publish-btn,.cheetah-tabs-tab,.cheetah-upload-select,.coverUploaderView .container,#bjhNewsCover span,#bjhNewsCover div,[data-testid=publish-btn],[data-testid=schedule-btn],.cheetah-select-selector,.ant-select-selector,.byte-select-view,' +
       '.editor-component-operator span,.editor-component-operator div');
     if (!el || el.matches('input[type=hidden]')) return null;
     const frame = el.ownerDocument.defaultView.frameElement;
@@ -113,9 +113,9 @@ function mountRecorder(inspector, version, nativeWindow) {
     else if (!dialog && /^定时(发布|发文)$/.test(action) && !inspector.dialogs().length &&
       inspector.scheduleButtons().some(opener=>opener.contains(node))) role='schedule-open';
     else if (button?.matches('[data-testid=schedule-btn]') ||
-      /^(?:(预览并|确定|确认|立即|定时|确认立即|确认定时|确定定时)?发布|定时发文)$/.test(action) ||
+      /^(?:(预览并定时|预览并|确定|确认|立即|定时|确认立即|确认定时|确定定时)?发布|定时发文)$/.test(action) ||
       (timing && button && /^(确认|确定|提交|完成|确认提交|确定发布|设置定时|确认定时)$/.test(action))) role = 'publish';
-    else if (timing && el.matches('input,select,.cheetah-select-selector,.ant-select-selector')) role='schedule-field';
+    else if (timing && el.matches('input,select,.cheetah-select-selector,.ant-select-selector,.byte-select-view')) role='schedule-field';
     else if (inspector.upload && button===el && inspector.coverConfirmation(el) &&
       inspector.upload.panels().some(panel=>panel.contains(el) && inspector.upload.inspect(panel).buttons.includes(el))) role='cover-confirm';
     else if (el.matches('button.cheetah-btn-primary') && inspector.coverConfirmation(el) &&

@@ -1,15 +1,17 @@
 'use strict';
 
 // This function is serialized into the isolated world. The only final button
-// it can return belongs to a verified Baijiahao scheduling dialog.
-async function openSchedule(inspector, target, {until,check,mark,delay,unique,notices,validate}) {
+// it can return belongs to a verified platform scheduling dialog.
+async function openSchedule(inspector, target, {until,check,mark,delay,unique,notices,validate,confirmPreview}) {
   const {find,label,visible,enabled,dialogs,scheduleButtons} = inspector;
+  const toutiao=inspector.platform==='toutiao';
+  const name=toutiao?'今日头条':'百家号';
   const [ymd,hm] = target.split('T');
   const [year,month,day] = ymd.split('-').map(Number);
   const [hour,minute] = hm.split(':').map(Number);
   const exact = value => /^定时(发布|发文)$/.test(value);
   const matchesDate = value => {
-    const s = value.replace(/\s+/g,'').replace(/^(今天|明天|后天)[(（]?/,'').replace(/[)）]$/,'');
+    const s = value.replace(/\s+/g,'').replace(/^(今天|明天|后天)[(（]?/,'').replace(/[(（]?(?:星期|周)[一二三四五六日天][)）]?$/,'').replace(/[)）]$/,'');
     const parts = s.match(/^(?:(\d{4})[-/.年])?(\d{1,2})[-/.月](\d{1,2})日?$/);
     return !!parts && (!parts[1] || Number(parts[1])===year) && +parts[2]===month && +parts[3]===day;
   };
@@ -22,19 +24,26 @@ async function openSchedule(inspector, target, {until,check,mark,delay,unique,no
     clockNumber(kind,text)===(kind==='hour' ? hour : minute));
   mark('open-schedule');
   const opener = await until(()=>!dialogs().length && unique(scheduleButtons().filter(enabled)),
-    '未识别唯一可用的百家号「定时发布」入口，请检查账号权限或采集页面。',5500);
+    '未识别唯一可用的'+name+'「定时发布」入口，请检查账号权限或采集页面。',5500);
   validate();
   opener.click();
   const modal = await until(()=>{
     const m = unique(dialogs());
-    return m && /定时(发布|发文)/.test(label(m)) && m;
-  },'未找到百家号定时发文弹窗，已停止。',6500);
+    return inspector.timingPanel(m) && m;
+  },'未找到'+name+'定时设置，已停止。',toutiao?12000:6500);
 
   function guard() {
     check();
-    if (unique(dialogs()) !== modal || !visible(modal)) throw new Error('百家号定时窗口已改变，已停止。');
+    if (unique(dialogs()) !== modal || !visible(modal)) throw new Error(name+'定时窗口已改变，已停止。');
   }
   function controls() {
+    if (toutiao) {
+      const scope=unique(find('.common-timing-picker',modal)) || modal;
+      const groups=find('.byte-select,select',scope).filter(n=>!n.parentElement.closest('.byte-select'));
+      const part=(key,i)=>unique(find('.'+key+'-select',scope)) || (groups.length===3 && groups[i]);
+      return {date:part('day',0),hour:part('hour',1),minute:part('minute',2),
+        combined:unique(find('input[type=datetime-local]',scope)),time:unique(find('input[type=time]',scope))};
+    }
     const groups = find('.cheetah-select,.ant-select,select',modal).filter(el=>!el.parentElement.closest('.cheetah-select,.ant-select'));
     const byId = key => {
       const n = modal.querySelector('#select-'+key);
@@ -53,6 +62,10 @@ async function openSchedule(inspector, target, {until,check,mark,delay,unique,no
     if (!el || !visible(el)) return '';
     if (el.matches('select')) return el.selectedOptions[0]?.textContent.trim() || '';
     if (el.matches('input')) return el.value;
+    if (toutiao) {
+      const view=unique(find('.byte-select-view-value',el)) || unique(find('.byte-select-view',el)) || el;
+      return label(view) || view.querySelector('input')?.value || view.title;
+    }
     const item = unique(find('.cheetah-select-selection-item,.ant-select-selection-item',el));
     return item ? label(item) || item.title : '';
   }
@@ -129,7 +142,7 @@ async function openSchedule(inspector, target, {until,check,mark,delay,unique,no
   }
   // Cheetah renders popup menus outside the dialog. A zero-height ARIA
   // listbox and its visible virtual list are siblings in the same popup.
-  const popup = '.cheetah-select-dropdown,.ant-select-dropdown';
+  const popup = toutiao ? '.byte-select-popup,.byte-select-popup-inner,.byte-select-dropdown' : '.cheetah-select-dropdown,.ant-select-dropdown';
   const menuSelector = popup+',[role=listbox]';
   const linkAttrs = ['aria-controls','aria-owns','aria-activedescendant'];
   const linkSelector = linkAttrs.map(attr=>'['+attr+']').join(',');
@@ -157,7 +170,7 @@ async function openSchedule(inspector, target, {until,check,mark,delay,unique,no
   }
   function resolveMenu(el,previous) {
     const all = menus();
-    const expanded = el.matches('.cheetah-select-open,.ant-select-open,[aria-expanded=true]') ||
+    const expanded = el.matches('.cheetah-select-open,.ant-select-open,.byte-select-open,.byte-select-focused,[aria-expanded=true]') ||
       !!el.querySelector('[aria-expanded=true]');
     const ids = references([el,...el.querySelectorAll(linkSelector)]);
     const result = (relation,menu=null) => ({relation,menu,expanded,count:all.length});
@@ -170,7 +183,7 @@ async function openSchedule(inspector, target, {until,check,mark,delay,unique,no
     const menu = candidates[0];
     if (!menu) return result('unmatched');
     const others = references([...document.querySelectorAll(linkSelector)].filter(n=>!el.contains(n) &&
-      n.matches('input,[role=combobox],.cheetah-select,.ant-select')));
+      n.matches('input,[role=combobox],.cheetah-select,.ant-select,.byte-select')));
     if (linked(menu,others)) return result('foreign');
     if (!direct.length && ids.size && !(expanded && menu.matches(popup))) return result('unmatched');
     // In a background window an enter animation can stay at opacity zero.
@@ -180,7 +193,7 @@ async function openSchedule(inspector, target, {until,check,mark,delay,unique,no
     return result(direct.length?'linked':ids.size?'recovered':'new',menu);
   }
   function toggle(el) {
-    const handle = el.querySelector('.cheetah-select-selector,.ant-select-selector') || el;
+    const handle = el.querySelector('.cheetah-select-selector,.ant-select-selector,.byte-select-view') || el;
     for (const event of ['mousedown','mouseup','click'])
       handle.dispatchEvent(new MouseEvent(event,{bubbles:true,button:0,cancelable:true}));
   }
@@ -279,7 +292,7 @@ async function openSchedule(inspector, target, {until,check,mark,delay,unique,no
       if (!menu || menu.matches('[aria-busy=true]')) return [];
       // Allow the real list link or another pending popup to appear first.
       if (state.relation!=='linked' && Date.now()-freshSince<200) return [];
-      const options = find('.cheetah-select-item-option,.ant-select-item-option',menu);
+      const options = find('.cheetah-select-item-option,.ant-select-item-option,.byte-select-option',menu);
       if (options.length) return options;
       return find('[role=option],li',menu).filter(n=>{
         const list = n.closest('[role=listbox]');
@@ -353,7 +366,7 @@ async function openSchedule(inspector, target, {until,check,mark,delay,unique,no
         if (!(error instanceof SelectionError)) throw error;
         mark('set-schedule',{...info,reason:error.message});
         if (!error.retry || attempt===maxAttempts)
-          throw new Error('百家号定时'+fields[kind]+'选择失败（'+error.message+'），未提交。');
+          throw new Error(name+'定时'+fields[kind]+'选择失败（'+error.message+'），未提交。');
         await delay(250);
       }
     }
@@ -371,6 +384,12 @@ async function openSchedule(inspector, target, {until,check,mark,delay,unique,no
     if (controls().time) await pick('time');
     else { await pick('hour'); await pick('minute'); }
   }
+  function timeMatches(el) {
+    const value=el.innerText || el.textContent;
+    const date=value.match(/(?:\d{4}[-/.年])?\d{1,2}[-/.月]\d{1,2}日?/);
+    const clock=value.match(/(\d{1,2})[:：点时](\d{1,2})分?/);
+    return date && matchesDate(date[0]) && clock && +clock[1]===hour && +clock[2]===minute;
+  }
   function verifiedButton() {
     guard();
     validate();
@@ -379,10 +398,18 @@ async function openSchedule(inspector, target, {until,check,mark,delay,unique,no
     const mismatch = kinds.find(kind=>!correct(kind,c[kind]));
     if (mismatch) {
       mark('verify-schedule',{field:mismatch,reason:'提交前回读与排期不符或控件不可用'});
-      throw new Error('百家号定时'+fields[mismatch]+'无法核实，未提交。');
+      throw new Error(name+'定时'+fields[mismatch]+'无法核实，未提交。');
     }
-    const button = unique(find('button',modal).filter(n=>exact(label(n)) && enabled(n)));
-    if (!button || find('[aria-invalid=true],.cheetah-form-item-explain-error,input:invalid',modal).length ||
+    if (toutiao) {
+      const summaries=find('.publish-time',modal);
+      const inline=modal.matches('.common-timing-picker');
+      if ((inline && summaries.length!==1) || summaries.some(n=>!timeMatches(n))) throw new Error('头条显示的定时时间与计划不符，未提交。');
+    }
+    const previews=inspector.timedPreview();
+    const actions=find('button,[role=button]',modal).filter(n=>n!==opener && enabled(n) &&
+      (exact(label(n)) || (toutiao && label(n)==='确认定时发布')));
+    const button=previews.length ? unique(previews) : unique(actions);
+    if (!button || !enabled(button) || find('[aria-invalid=true],.cheetah-form-item-explain-error,input:invalid',modal).length ||
         /验证码|安全验证|立即发布|声明原创|授权协议/.test(label(modal))) {
       throw new Error('定时日期、时分或确认按钮无法核实，未提交。');
     }
@@ -391,12 +418,17 @@ async function openSchedule(inspector, target, {until,check,mark,delay,unique,no
   mark('verify-schedule');
   await delay(450);
   const original = verifiedButton();
+  const action = label(original);
   return async () => {
     const button = verifiedButton();
-    if (button !== original) throw new Error('定时确认按钮已变化。');
+    if (button !== original || label(button)!==action) throw new Error('定时确认按钮已变化。');
     const before = new Map(notices().map(n=>[n,label(n)]));
-    mark('confirm-schedule');
-    button.click();
+    if (toutiao && label(button)==='预览并定时发布') {
+      await confirmPreview(button,validate,timeMatches);
+    } else {
+      mark('confirm-schedule');
+      button.click();
+    }
     mark('schedule-receipt');
     return until(()=>{
       for (const n of notices()) {
@@ -406,9 +438,9 @@ async function openSchedule(inspector, target, {until,check,mark,delay,unique,no
         const times = value.matchAll(/(\d{1,2})[:：点时](\d{1,2})分?/g);
         const dates = value.matchAll(/(?:\d{4}[-/.年])?\d{1,2}[-/.月]\d{1,2}日?/g);
         if ([...times].some(t=>+t[1]!==hour || +t[2]!==minute) || [...dates].some(d=>!matchesDate(d[0]))) continue;
-        return {receipt:'百家号已确认定时发布'};
+        return {receipt:name+'已确认定时发布'};
       }
-    },'未收到百家号明确的定时回执。',24000);
+    },'未收到'+name+'明确的定时回执。',24000);
   };
 }
 
