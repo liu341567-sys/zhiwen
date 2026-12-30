@@ -116,6 +116,8 @@ function mountRecorder(inspector, version, nativeWindow) {
       /^(?:(预览并|确定|确认|立即|定时|确认立即|确认定时|确定定时)?发布|定时发文)$/.test(action) ||
       (timing && button && /^(确认|确定|提交|完成|确认提交|确定发布|设置定时|确认定时)$/.test(action))) role = 'publish';
     else if (timing && el.matches('input,select,.cheetah-select-selector,.ant-select-selector')) role='schedule-field';
+    else if (inspector.upload && button===el && inspector.coverConfirmation(el) &&
+      inspector.upload.panels().some(panel=>panel.contains(el) && inspector.upload.inspect(panel).buttons.includes(el))) role='cover-confirm';
     else if (el.matches('button.cheetah-btn-primary') && inspector.coverConfirmation(el) &&
       el.closest('.cheetah-modal,[role=dialog]')?.querySelector('.cheetah-upload-select,.choose-cover-local-upload')) role = 'cover-confirm';
     else if (/^(确认|确定|完成)$/.test(action)) role = 'confirm';

@@ -32,6 +32,8 @@
 - `existing-draft` 表示页面存在其他内容或不能确定为空。0.3.46 起，发布时使用独立临时窗口。写入前发现其他内容会自动另开一个临时窗口，最多一次。若两个窗口仍有旧内容，请先保留原稿。可先导出诊断，再在百家号保存草稿并退出编辑后重试。写入后发现冲突时会停止。
 - `isolatedEditor` 为 `true` 表示使用了临时发布窗口。`draft.coverIndicators` 只说明检测到了图片、加载中的图片或背景图，不能据此确定是平台恢复的封面，报告不包含图片地址。
 - `cover-required` 表示该页面要求封面。若标题和正文都为 `empty` 且 `draft.cover` 为 `false`，编辑页在检查时已是空白。到「发布记录 → 详情」点「补封面」，选图并确认，即可继续原任务。0.3.41 已保存相应诊断的未提交任务也支持补图。批次已暂停时还需点「继续执行」。
+- 今日头条的 `upload-cover` 只表示已向本地上传框传入文件。`check-cover-confirm` 表示正在核对上传结果与单图操作，`confirm-cover` 表示点击了封面确认，和文章的 `confirm-publish` 是两个步骤。若确认后未关闭弹窗或未显示单张封面，0.3.56 起记录 `check-cover-result`。
+- 在 0.3.56 及以后的报告中查看上述封面步骤的 `reason`。弹窗仍打开时，`page.coverUpload` 可显示识别到的确认控件数量、选图计数类型、可用状态、缩略图和已加载数量、处理状态及错误分类。没有缩略图记录并不能证明平台未接收文件。报告不包含图片、文件名、地址或弹窗原文。
 - `check-headings` 表示编辑器中的正文或标题层级与本次稿件不一致。先检查「核对任务 → 看全文」中的层级和平台实际支持的标题格式，核对平台作品记录后再处理。
 - 从 0.3.55 起，头条带小标题的稿件核对失败时查看 `check-headings`，普通正文查看 `check-body`。`reason` 区分段数、文字、小标题缺失、多余或层级异常、结构异常及意外媒体。`block` 从 1 开始，跳过空段。能解析段落时会记录原稿和编辑器各自的非空段数、小标题数，能定位到单段时还会记录该段的期望级别和实际级别（0 代表普通段落）。这些字段不含稿件原文，旧报告无法回填。
 - `set-ai-declaration` 和 `verify-ai-declaration` 分别表示设置和核对百家号的「采用 AI 生成内容」或今日头条的「引用 AI」。如果此处出错，可以在采集器中定位「创作声明」，开始记录后操作这一个复选框，停止记录并导出报告，无需发布。内置采集器从 0.3.53 起用 `ai-declaration` 标记识别到的控件，不导出复选框的值或周围文案。
@@ -74,4 +76,5 @@
 - 使用 [@medv/finder 4.0.2](https://github.com/antonmedv/finder) 生成 CSS 定位符，内置 [MIT 许可](../src/publishing/vendor/finder.LICENSE.txt)。仅允许已知的标签和控件标识，生成后复核唯一性。记录面板、过滤规则和栖页任务对接在本仓库维护。
 - 对照 [MatrixMedia](https://github.com/hanliang97/MatrixMedia/blob/0dcf3991046365e90f7f5b7610e5c860f0fcc274/src/main/services/upLoad/bjhArticle.js)、[cose](https://github.com/doocs/cose/blob/5d8992476aaac06ee0da2c9cf94468e5403cf017/packages/core/src/platforms/baijiahao.js) 和 [QianFan-Sync](https://github.com/DevilJie/QianFan-Sync/blob/cec7d48af2fdd4e93451f500a9e7dfb3e6a55768/backend/impl/baijiahao/platform.py) 公开的页面结构线索。百家号可能按账号提供不同界面。
 - 今日头条文章控件与正式提交标志参考 [PostBot](https://github.com/gitcoffee-os/postbot/blob/4796ca9ab5f58036a2870b01b2f1fa36a7153900/src/media/publisher/platform/article/toutiao.publisher.ts)、[公开编辑页测试样例](https://github.com/LiChangZheng10086/doyin_ai_video/blob/5be2f1a3b048fe6325ef17541b623f453aa7ab7b/src/lib/fixtures/toutiao-publish-page.html) 和 [media-publisher](https://github.com/xdh5/media-publisher/blob/132ac855b3eb28d2cc38908a355070b9f42a3b05/src/main/services/upLoad/ttApiResponses.js) 的页面与回执信息。栖页只操作平台页面，未接入外部发布服务。
+- 头条封面弹窗结构参考 [MatrixMedia](https://github.com/hanliang97/MatrixMedia/blob/8bac64538b2f58e2ceec2a137864844eb199cb0f/src/main/services/upLoad/wordControls.js#L247-L329) 和 [ai-ops-auto](https://github.com/PeterGuy326/ai-ops-auto/blob/0dcb36ffaaa04a3213977d50a6a17a0a6768ad61/src/ai_ops/publishers/toutiao.py#L52-L58) 的公开页面观察。
 - 运行 `npm run export:collector` 可在 `dist` 生成包含本地依赖及许可的独立脚本。`npm run test:studio` 使用模拟页面和临时环境测试发文、失败诊断、导出和脱敏。

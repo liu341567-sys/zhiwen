@@ -79,18 +79,7 @@ function controls(inspector,{jpeg,title},{until,mark,unique,delay}) {
   let expected;
   const coverOK = () => (!coverModes().length || selected(mode())) &&
     (jpeg ? !!expected && source()===expected : !coverNodes().length && !missingMode());
-  const panels = () => find('.byte-drawer,.byte-modal,[role=dialog],.byte-modal-wrapper')
-    .filter(n=>!n.parentElement?.closest('.byte-drawer,.byte-modal,[role=dialog],.byte-modal-wrapper'));
-  const files = root => [...root.querySelectorAll('input[type=file]:not(:disabled)')].filter(n=>
-    (!n.accept || /image|jpeg|jpg/i.test(n.accept)) &&
-    !n.closest('[inert],[aria-hidden=true],[class*="qrcode" i],[class*="scan" i]'));
-  function localInput(panel) {
-    const candidates = files(panel);
-    const local = candidates.filter(n=>n.matches('[class*="local" i]') ||
-      n.closest('[class*="local" i], [data-e2e*="local" i]') ||
-      n.closest('label') && /本地上传|上传图片/.test(label(n.closest('label'))));
-    return unique(local.length ? local : candidates);
-  }
+  const {panels,localInput,inspect} = inspector.upload;
   async function uploadCover(missingCover) {
     if (coverModes().length) {
       const choice = await until(mode,jpeg?'今日头条未提供单图封面。':missingCover,3000);
@@ -109,7 +98,7 @@ function controls(inspector,{jpeg,title},{until,mark,unique,delay}) {
     if (!input) {
       if (!area.matches('.article-cover-add')) throw new Error('未找到添加封面的入口。');
       area.click();
-      const root=await until(()=>unique(panels()) || localInput(area),'未找到今日头条封面上传面板。',5000);
+      const root=await until(()=>panels().length ? unique(panels()) : localInput(area),'未找到今日头条封面上传面板。',5000);
       if (root.matches('input')) input=root;
       else {
         panel=root;
@@ -119,36 +108,74 @@ function controls(inspector,{jpeg,title},{until,mark,unique,delay}) {
           '未识别唯一的本地封面上传框，请采集页面。',5000);
       }
     }
-    if (!input.isConnected || coverNodes().length) throw new Error('封面区域发生变化，已停止上传。');
+    if (!input.isConnected || coverNodes().length || (panel ? unique(panels())!==panel : panels().length)) {
+      throw new Error('封面区域发生变化，已停止上传。');
+    }
+    const imageURL=n=>n.currentSrc || n.src;
+    const before=panel && inspect(panel);
+    const prior=new Set(before?.images.map(imageURL) || []);
     const transfer=new DataTransfer();
     transfer.items.add(new File([Uint8Array.from(atob(jpeg),c=>c.charCodeAt(0))],'cover.jpg',{type:'image/jpeg'}));
     mark('upload-cover');
     input.files=transfer.files;
-    input.dispatchEvent(new Event('input',{bubbles:true}));
+    input.dispatchEvent(new Event('input',{bubbles:true,composed:true}));
     input.dispatchEvent(new Event('change',{bubbles:true}));
     mark('check-cover-confirm');
-    let confirmed=false, since=0;
+    let confirmed=false, since=0, candidate, preview, reason='missing';
+    function failure(code) {
+      mark(confirmed?'check-cover-result':'check-cover-confirm',{reason:code});
+      const message={
+        size:'封面尺寸不符合要求', upload:'封面上传失败', busy:'封面仍在上传或处理',
+        quantity:'未确认只选中一张封面', disabled:'封面确认按钮不可用', missing:'未识别封面确认按钮',
+        ambiguous:'封面弹窗或确认按钮不唯一', changed:'封面弹窗已变化', stale:'未检测到本次上传的新图',
+        pending:'封面确认后弹窗未关闭', result:'未检测到已应用的单图封面'
+      };
+      return '今日头条'+message[code]+'，未提交文章。';
+    }
     await until(()=>{
-      const current=unique(panels());
-      if (current && !confirmed && (!panel || current===panel)) {
-        const button=unique(find('button',current).filter(n=>enabled(n) &&
-          (n.matches('[data-e2e="imageUploadConfirm-btn"]') || (current===panel && n.closest('.byte-drawer-footer,.byte-modal-footer') &&
-            /^(确定|确认|完成)$/.test(label(n))))));
-        if (!button || find('.byte-spin-loading,.byte-upload-error,[aria-busy=true]',current).length) {
-          since=0;
-          return false;
+      const open=panels();
+      if (!open.length) {
+        reason='result';
+        since=0;
+        const applied=source();
+        if (!applied || prior.has(applied)) return false;
+        expected=applied;
+        return coverOK();
+      }
+      if (confirmed) { reason='pending'; return false; }
+      const current=unique(open);
+      if (!current || dialogs().length>1) { since=0; reason='ambiguous'; return false; }
+      const {button,images,summary}=inspect(current);
+      // Keep the click bound to the drawer that received the file. A direct
+      // inline upload may open its own modal with an explicit image action.
+      if (panel ? current!==panel : !button?.matches('[data-e2e="imageUploadConfirm-btn"]')) {
+        since=0; reason='changed'; return false;
+      }
+      if (summary.error) throw new Error(failure(summary.error));
+      const next=images.length===1 && imageURL(images[0]);
+      if (summary.busy || summary.loaded!==summary.previews) reason='busy';
+      else if (summary.buttons>1) reason='ambiguous';
+      else if (summary.previews>1 || summary.selection==='wrong-count') reason='quantity';
+      else if (!button) reason='missing';
+      else if (!summary.enabled) reason='disabled';
+      else if (next && prior.has(next)) reason='stale';
+      else if (!next && before?.summary.enabled && before.summary.selection===summary.selection) reason='stale';
+      else {
+        // The drawer can replace its thumbnail and button while processing.
+        // Require the same enabled action and image for a stable interval.
+        if (!since || candidate!==button || preview!==next) {
+          reason='busy'; since=Date.now(); candidate=button; preview=next;
         }
-        since ||= Date.now();
         if (Date.now()-since<800) return false;
         confirmed=true;
+        reason='pending';
         mark('confirm-cover');
         button.click();
         return false;
       }
-      if (panels().length || !source()) return false;
-      expected=source();
-      return coverOK();
-    },'未确认今日头条的新封面，请检查上传或裁剪状态。',22000);
+      since=0;
+      return false;
+    },()=>failure(reason),22000);
   }
 
   const notices=()=>find('.byte-message,.byte-message-content,.byte-notification,[role=alert],[role=status],.publish-success')

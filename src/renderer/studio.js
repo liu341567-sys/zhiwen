@@ -826,11 +826,18 @@ window.createStudioController = ({ api, notify, action }) => {
       'fill-title':'填写标题', 'fill-body':'填写正文', 'check-cover':'核对封面模式',
       'set-ai-declaration':'设置'+name+' AI 声明','verify-ai-declaration':'核对'+name+' AI 声明',
       'open-cover':'打开封面弹窗','upload-cover':'等待封面上传','check-cover-preview':'等待裁剪预览',
-      'check-cover-confirm':'等待单图确认按钮','confirm-cover':'等待封面回显','check-publish':'核对发布条件',
+      'check-cover-confirm':'等待单图确认按钮','confirm-cover':'等待封面回显','check-cover-result':'核对已应用的封面',
+      'check-publish':'核对发布条件',
       'open-preview':'打开文章预览','confirm-publish':'确认发布'
     };
     const nav = report.navigation;
     const last = report.actions?.at(-1);
+    const upload = report.page?.coverUpload;
+    const coverIssue = report.platform==='toutiao' && ['check-cover-confirm','check-cover-result'].includes(last?.step) && {
+      size:'封面尺寸不符合要求',upload:'头条提示上传失败',busy:'图片仍在处理',quantity:'选图数量异常',
+      disabled:'按钮不可用',missing:'未识别确认按钮',ambiguous:'弹窗或确认按钮不唯一',changed:'弹窗发生变化',
+      stale:'未检测到新图',pending:'确认后弹窗未关闭',result:'未检测到已应用的单图封面'
+    }[last.reason];
     const bodyIssue = report.platform==='toutiao' && ['check-body','check-headings'].includes(last?.step) && {
       text:'文字不一致',count:'非空段落数不一致',structure:'无法识别段落结构',media:'出现额外媒体或链接',
       'missing-heading':'小标题变成了普通段落','extra-heading':'普通段落变成了小标题',level:'小标题级别不符'
@@ -861,6 +868,8 @@ window.createStudioController = ({ api, notify, action }) => {
     const field = {empty:'空白',spacing:'仅空白符',placeholder:'占位提示',text:'已有文字',media:'媒体或链接',matches:'与本次稿件相同'};
     const draft = report.draft;
     openModal(name+'任务诊断', '<div class="qs-full"><strong>' + esc(steps[report.phase]) + ' · ' + esc(location) + '</strong>' +
+      (coverIssue ? sub([coverIssue,upload && '预览已加载 '+upload.loaded+'/'+upload.previews,
+        upload && '确认按钮 '+upload.buttons+' 个'].filter(Boolean).join(' · ')) : '') +
       (bodyIssue ? sub([last.block && '第 '+last.block+' 个非空段落',bodyIssue,
         last.expectedBlocks!=null && '核对稿 '+last.expectedBlocks+' 段、'+last.expectedHeadings+' 个小标题',
         last.actualBlocks!=null && '编辑器 '+last.actualBlocks+' 段、'+last.actualHeadings+' 个小标题'].filter(Boolean).join(' · ')) : '') +

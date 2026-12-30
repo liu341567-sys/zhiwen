@@ -74,6 +74,60 @@ const editor=`<!doctype html><meta charset="utf-8">
   };
   add.onclick=()=>{
     const drawer=document.createElement('div');
+    if (window.test.startsWith('cover-')) {
+      // The action bar can be a sibling of the inner drawer. A local upload
+      // button and a QR input coexist, along with unrelated page actions.
+      drawer.className='byte-drawer-wrapper';
+      drawer.innerHTML='<div class="byte-drawer mp-ic-img-drawer">'+
+        '<div class="byte-tabs-header-title">上传图片</div><div class="upload-image-panel">'+
+        '<button>扫码上传<input type="file" hidden></button>'+
+        '<button data-e2e="image-upload">本地上传<input type="file" hidden accept="image/*"></button>'+
+        '<div class="pic-select-image-item"><div class="img-wrap"></div></div></div></div>'+
+        '<div class="confirm-btns"><button>取消</button>'+
+        (window.test==='cover-role'?'<div role="button" aria-disabled="true">完成</div>':'<button disabled>确定（0/1）</button>')+'</div>';
+      document.body.append(drawer);
+      const action=drawer.querySelector('.confirm-btns');
+      const ok=action.lastElementChild;
+      const unexpected=()=>send({save:1,unexpected:1});
+      action.firstElementChild.onclick=unexpected;
+      drawer.querySelector('input').onchange=unexpected;
+      const local=drawer.querySelector('[data-e2e="image-upload"] input');
+      let uploads=0, clicks=0;
+      local.onchange=()=>{
+        if (++uploads!==1) return unexpected();
+        const file=local.files[0];
+        cover=file.type;src=URL.createObjectURL(file);
+        const tile=drawer.querySelector('.pic-select-image-item');
+        if (window.test==='cover-error') {
+          tile.innerHTML='<span class="size-err">PRIVATE_IMAGE_NAME.jpg</span>';
+          return;
+        }
+        const img=new Image();
+        img.onload=()=>{
+          ok.disabled=false;
+          ok.setAttribute('aria-disabled','false');
+          if (window.test!=='cover-role') ok.textContent='确定（1/1）';
+          if (window.test==='cover-ambiguous') {
+            const extra=ok.cloneNode(true);
+            extra.onclick=unexpected;
+            action.append(extra);
+          }
+          tile.setAttribute('aria-busy','true');
+          setTimeout(()=>tile.removeAttribute('aria-busy'),900);
+        };
+        img.onclick=unexpected;
+        tile.querySelector('.img-wrap').append(img);
+        img.src=src;
+      };
+      ok.onclick=()=>{
+        if (++clicks!==1 || !src || drawer.querySelector('[aria-busy=true]')) return unexpected();
+        if (window.test!=='cover-missing') {
+          const img=new Image();img.src=src;add.replaceWith(img);
+        }
+        drawer.remove();
+      };
+      return;
+    }
     drawer.className='byte-drawer';
     drawer.innerHTML='<span class="byte-tabs-header-title">上传图片</span>'+
       '<input hidden type="file" class="local-file"><input hidden type="file" class="scan">'+
@@ -286,6 +340,43 @@ async function run(){
         assert.equal(after.at(-1).prior,null);
       }
     }
+    const cover=await studio('cover',new Uint8Array(fs.readFileSync(path.join(root,'src/assets/qiye.png'))));
+    for (const [test,reason] of [['count'],['role'],['error','size'],['ambiguous','ambiguous'],['missing','result']]) {
+      await app.evaluate((_,key)=>{globalThis.scenario.name='cover-'+key;},test);
+      const [id]=await studio('save',[{...articles[0],title:'封面测试'+test,cover}]);
+      const {id:batch}=await studio('preview',{articles:[{id,revision:1}],accounts:[tt[0].id],mode:'round',toutiaoAI:true});
+      const before=await current();
+      await studio('confirm',batch);
+      const [job]=await finished(batch), after=await current();
+      assert.equal(job.state,reason?'blocked':'submitted',JSON.stringify({test,job}));
+      assert.equal(after.posts.length-before.posts.length,reason?0:1);
+      assert.equal(after.previews-before.previews,reason?0:1);
+      if (!reason) {
+        assert.equal(after.posts.at(-1).cover,'image/jpeg');
+        assert.equal(after.posts.at(-1).ai,true);
+        continue;
+      }
+      const report=await studio('report',job.id);
+      assert.equal(report.phase,'prepare');
+      assert.equal(report.actions.at(-1).reason,reason);
+      assert.equal(report.actions.filter(x=>x.step==='confirm-cover').length,test==='missing'?1:0);
+      assert.doesNotMatch(JSON.stringify(report),/PRIVATE_|https?:|blob:|\.jpg/);
+      if (test==='ambiguous') assert.equal(report.page.coverUpload.buttons,2);
+      if (test==='error') {
+        assert.equal(report.page.coverUpload.error,'size');
+        await press('pv-more',batch);
+        await press('report',job.id);
+        assert.match(await page.locator('#qs-dialog').innerText(),/封面尺寸不符合要求/);
+        await press('dismiss');
+        await app.evaluate(()=>{globalThis.scenario.name='cover-count';});
+        await press('retry',job.id);
+        const [retry]=await finished(batch);
+        assert.equal(retry.state,'submitted');
+        assert.equal(retry.id,job.id);
+        assert.equal((await current()).posts.length,after.posts.length+1);
+        await press('plans');
+      }
+    }
     await press('collector');
     await page.fill('#qs-collector-search','今日头条');
     assert.equal(await page.locator('[data-do=collect]').count(),2);
@@ -304,7 +395,7 @@ async function run(){
     assert.equal((await current()).collectorPosts,0);
     await collector.close();
     assert.deepEqual(errors,[]);
-    console.log('Toutiao: platform switch, batch submit, isolated accounts, cover, headings, AI, draft guard, uncertain receipt and collector passed.');
+    console.log('Toutiao: platform switch, batch submit, isolated accounts, single cover actions, upload guards, retry, headings, AI, draft guard, uncertain receipt and collector passed.');
   } catch(err) {
     if(page) console.error(errors,(await page.locator('#qiye-studio').innerText({timeout:1000}).catch(()=>'' )).slice(-580));
     throw err;

@@ -2,7 +2,7 @@
 
 // Shared by the background worker, diagnostic window and offline userscript.
 // Keep this factory self-contained: it runs in the editor's isolated world.
-function createInspector(finder, platform='baijiahao') {
+function createInspector(finder, platform='baijiahao', createUpload) {
   const toutiao = platform === 'toutiao';
   const name = toutiao ? '今日头条' : '百家号';
   const visible = el => {
@@ -36,6 +36,7 @@ function createInspector(finder, platform='baijiahao') {
   const trustedFrame = f => f.matches(editorFrame) || !!f.closest(bodyZone);
   const editable = '[contenteditable=true],[contenteditable=""],[contenteditable=plaintext-only]';
   const uniqueOuter = nodes => nodes.filter(node => !nodes.some(other => other !== node && other.contains(node)));
+  const upload = createUpload?.({find,enabled,label,dialogSelector,uniqueOuter});
   const publishButtons = () => toutiao ?
     find('button,[role=button],.publish-btn').filter(el=>!el.closest(excluded + ',[contenteditable=true]') && label(el)==='预览并发布') :
     find('.editor-component-operator button,button[data-testid=publish-btn],button.cheetah-btn-primary')
@@ -84,6 +85,7 @@ function createInspector(finder, platform='baijiahao') {
     return found;
   }
   const coverConfirmation = el => {
+    if (upload) return upload.selection(el);
     const text = label(el).replace(/（/g,'(').replace(/）/g,')');
     if (/^(确定|确认|完成)$/.test(text)) return 'plain';
     if (/^(确定|确认|完成)\(1\)$/.test(text)) return 'single';
@@ -165,11 +167,13 @@ function createInspector(finder, platform='baijiahao') {
   const classes = new Set(('input-box edui-editor edui-editor-iframeholder news-editor-pc view title-input titleInput ' +
     'article-title article-editor client_components_titleInput client_pages_edit_components_titleInput ' +
     'article-cover article-cover-add article-cover-images byte-radio byte-checkbox byte-drawer byte-modal byte-tabs-header-title publish-btn ' +
+    'byte-drawer-wrapper mp-ic-img-drawer upload-image-panel upload-handler confirm-btns byte-btn-primary byte-drawer-footer ' +
     'ProseMirror public-DraftEditor-content FeEditorApp editor-component-operator cheetah-btn cheetah-btn-primary ' +
     'cheetah-radio-wrapper cheetah-checkbox-wrapper cheetah-checkbox cheetah-modal cheetah-modal-footer cheetah-tabs-tab cheetah-upload-select coverUploaderView ' +
     'choose-cover-local-upload cheetah-select cheetah-picker cheetah-select-selection-item cheetah-select-selector ' +
     'cheetah-picker-dropdown cheetah-select-dropdown cheetah-select-item-option cheetah-picker-cell cheetah-picker-cell-inner').split(' '));
   const attrs = {
+    'data-e2e': ['imageUploadConfirm-btn','image-upload'],
     'data-testid': ['news-title-input','news-content-editor','news-editor','publish-btn','schedule-btn'],
     'data-lexical-editor': ['true'], contenteditable: ['true','plaintext-only'],
     role: ['textbox','button','tab','tabpanel','dialog','radio','checkbox','combobox'],
@@ -218,6 +222,8 @@ function createInspector(finder, platform='baijiahao') {
     const modes = coverModes();
     const declarations = aiDeclarations();
     const extra = [];
+    const panels = upload?.panels() || [];
+    const drawer = panels.length===1 ? upload.inspect(panels[0]) : null;
     if (toutiao) {
       for (const el of find('.article-cover-add,.byte-tabs-header-title,[role=tab],button')) {
         if (el.closest(sensitive+', [contenteditable=true]')) continue;
@@ -226,6 +232,9 @@ function createInspector(finder, platform='baijiahao') {
           label(el)==='确认发布' ? 'publish-confirm' : null;
         if (type) extra.push(describe(el,type));
         if (extra.length>=8) break;
+      }
+      if (drawer) {
+        for (const el of drawer.buttons.slice(0,3)) extra.push(describe(el,'cover-confirm'));
       }
     }
     const candidates = [...titles,...bodies,...actionButtons,...modes];
@@ -242,7 +251,8 @@ function createInspector(finder, platform='baijiahao') {
       fields: { title:titles.length === 1 ? fieldState(titles[0]) : null,
         body:bodies.length === 1 ? fieldState(bodies[0]) : null },
       coverPanel: !!document.querySelector(toutiao?'.article-cover,.article-cover-add,.article-cover-images':'#bjhNewsCover'), coverModes: modes.map(label).slice(0,6),
-      coverConfirmations: dialogs().flatMap(d=>find(toutiao?'button':'button.cheetah-btn-primary',d))
+      ...(drawer && {coverUpload:drawer.summary}),
+      coverConfirmations: (toutiao ? drawer?.buttons || [] : dialogs().flatMap(d=>find('button.cheetah-btn-primary',d)))
         .map(coverConfirmation).filter(Boolean).slice(0,6),
       frames: frameList.slice(0,8).map(f => ({ selector:selector(f), recognized:trustedFrame(f),
         accessible: !!f.contentDocument, bodyEditable: !!f.contentDocument?.body?.isContentEditable })),
@@ -251,7 +261,7 @@ function createInspector(finder, platform='baijiahao') {
         ...describeSet(declarations.map(d=>d.el),'ai-declaration'), ...extra, ...describeSet(unknown,'unmatched')]
     };
   }
-  return { platform, locate, reasons, snapshot, inEditor, accessible, needsLogin, visible, enabled, label, find, dialogs, frames,
+  return { platform, locate, reasons, snapshot, inEditor, accessible, needsLogin, visible, enabled, label, find, dialogs, frames, upload,
     publishButtons, scheduleButtons, aiDeclarations, dialogSelector, coverModes, coverConfirmation, fieldState, emptyField, promptLike, describe, sensitive, titleZone, isTitle, trustedFrame };
 }
 module.exports = { createInspector };

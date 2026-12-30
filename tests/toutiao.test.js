@@ -10,6 +10,7 @@ const { Publisher } = require('../src/publishing/service');
 const { accountPlatform,editors } = require('../src/publishing/plan');
 const { inspect } = require('../src/publishing/preflight');
 const { isNewArticle,receipt } = require('../src/publishing/toutiao');
+const { createToutiaoUpload } = require('../src/publishing/toutiao-upload');
 
 const accounts=[
   {id:'B',name:'百家',platformId:'baijiahao'},
@@ -18,6 +19,15 @@ const accounts=[
 ];
 const article=title=>({kind:'article',title,body:'小节\n内容',headings:[{line:0,level:2}]});
 const request=(ids,targets=['T','L'])=>({mode:'round',accounts:targets,articles:ids.map(id=>({id,revision:1}))});
+
+test('Toutiao cover confirmations accept exact actions and single selections only',()=>{
+  const {selection}=createToutiaoUpload({});
+  const action=innerText=>selection({innerText});
+  for (const text of ['确 定','确认','完成']) assert.equal(action(text),'plain');
+  for (const text of ['确定（1）','完成 ( 1 / 1 )','确定 1 张','确认（1／1）']) assert.equal(action(text),'single');
+  for (const text of ['确定 (0/1)','完成(2)','确定（3张）','确定(1/3)']) assert.equal(action(text),'wrong-count');
+  for (const text of ['确认发布','确认定时','确定发布 (1)','继续','本地上传','取消','保存草稿']) assert.equal(action(text),null);
+});
 
 test('Toutiao only accepts a new graphic editor on its creator host',()=>{
   const entry=editors.toutiao.url;
